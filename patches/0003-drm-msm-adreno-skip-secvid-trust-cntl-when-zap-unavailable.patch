@@ -1,0 +1,23 @@
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+index 2a317cdb8..3961d148f 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+@@ -1356,16 +1356,9 @@ static int hw_init(struct msm_gpu *gpu)
+ 		a6xx_flush(gpu, gpu->rb[0]);
+ 		if (!a6xx_idle(gpu, gpu->rb[0]))
+ 			return -EINVAL;
+-	} else if (ret == -ENODEV) {
+-		/*
+-		 * This device does not use zap shader (but print a warning
+-		 * just in case someone got their dt wrong.. hopefully they
+-		 * have a debug UART to realize the error of their ways...
+-		 * if you mess this up you are about to crash horribly)
+-		 */
++	} else if (ret == -ENODEV || ret == -EINVAL) {
+ 		dev_warn_once(gpu->dev->dev,
+-			"Zap shader not enabled - using SECVID_TRUST_CNTL instead\n");
+-		gpu_write(gpu, REG_A6XX_RBBM_SECVID_TRUST_CNTL, 0x0);
++			"Zap shader unavailable (%d) - skipping SECVID_TRUST_CNTL write\n", ret);
+ 		ret = 0;
+ 	} else {
+ 		return ret;

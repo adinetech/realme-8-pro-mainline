@@ -1,0 +1,351 @@
+diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
+index 8b67d8621..d6826e328 100644
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -642,6 +642,15 @@ config DRM_PANEL_SAMSUNG_AMS581VF01
+ 	  Say Y or M here if you want to enable support for the
+ 	  Samsung AMS581VF01 FHD Plus (2340x1080@60Hz) CMD mode panel.
+ 
++config DRM_PANEL_SAMSUNG_AMS643XY01
++	tristate "Samsung AMS643XY01 panel"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y or M here if you want to enable support for the
++	  Samsung AMS643XY01 FHD+ (1080x2400@60Hz) video mode AMOLED panel.
++
+ config DRM_PANEL_SAMSUNG_AMS639RQ08
+ 	tristate "Samsung AMS639RQ08 panel"
+ 	depends on OF
+diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+index d0ae10df8..50d29f604 100644
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -66,6 +66,7 @@ obj-$(CONFIG_DRM_PANEL_RAYDIUM_RM69380) += panel-raydium-rm69380.o
+ obj-$(CONFIG_DRM_PANEL_RONBO_RB070D30) += panel-ronbo-rb070d30.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_AMS581VF01) += panel-samsung-ams581vf01.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_AMS639RQ08) += panel-samsung-ams639rq08.o
++obj-$(CONFIG_DRM_PANEL_SAMSUNG_AMS643XY01) += panel-samsung-ams643xy01.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_ATNA33XC20) += panel-samsung-atna33xc20.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_DB7430) += panel-samsung-db7430.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_LD9040) += panel-samsung-ld9040.o
+diff --git a/drivers/gpu/drm/panel/panel-samsung-ams643xy01.c b/drivers/gpu/drm/panel/panel-samsung-ams643xy01.c
+new file mode 100644
+index 000000000..54238623b
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-samsung-ams643xy01.c
+@@ -0,0 +1,313 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Samsung AMS643XY01 1080x2400 AMOLED DSI video-mode panel driver
++ * Derived from Realme 8 Pro (RMX3081) downstream devicetree.
++ */
++
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++
++#include <video/mipi_display.h>
++
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++#include <drm/drm_probe_helper.h>
++
++struct ams643xy01 {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	struct gpio_desc *reset_gpio;
++	struct regulator_bulk_data *supplies;
++};
++
++static const struct regulator_bulk_data ams643xy01_supplies[] = {
++	{ .supply = "vddio" },
++	{ .supply = "vci" },
++};
++
++static inline struct ams643xy01 *to_ams643xy01(struct drm_panel *panel)
++{
++	return container_of(panel, struct ams643xy01, panel);
++}
++
++static int ams643xy01_on(struct ams643xy01 *ctx)
++{
++	struct mipi_dsi_device *dsi = ctx->dsi;
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
++
++	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 22);
++
++	mipi_dsi_dcs_set_tear_on_multi(&dsi_ctx, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xcd, 0x01);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++	mipi_dsi_msleep(&dsi_ctx, 16);
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x03);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xed,
++				     0x40, 0xff, 0x08, 0x87, 0xa4,
++				     0x4a, 0x73, 0xe2, 0x9f, 0x00);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0xa5, 0xa5);
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x05);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb3, 0x07);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xea, 0x48);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x3c);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5, 0x00);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x15);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb5,
++				     0x00, 0xb4, 0x10, 0xe1, 0x74, 0x1b,
++				     0xe1, 0xfc, 0x26, 0x22, 0xb8, 0x36,
++				     0x43, 0xb8, 0x40, 0x64, 0x4c);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x2e);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb3,
++				     0x44, 0xc0, 0xb4, 0x10, 0x31, 0x74,
++				     0x1f, 0xc2, 0xb8, 0x3b, 0x80);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x01);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb3, 0x7f);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_POWER_SAVE, 0x00);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x20);
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf2, 0x0f);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
++
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, 0x07, 0xff);
++	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 20);
++	dev_info(&dsi->dev, "ams643xy01_on completed, err=%d\n", dsi_ctx.accum_err);
++
++	return dsi_ctx.accum_err;
++}
++
++static void ams643xy01_off(struct ams643xy01 *ctx)
++{
++	struct mipi_dsi_device *dsi = ctx->dsi;
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi };
++
++	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 20);
++	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 120);
++}
++
++static int ams643xy01_prepare(struct drm_panel *panel)
++{
++	struct ams643xy01 *ctx = to_ams643xy01(panel);
++	int ret;
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(ams643xy01_supplies),
++				    ctx->supplies);
++	if (ret < 0)
++		return ret;
++
++	/* skip reset test */
++
++	ret = ams643xy01_on(ctx);
++	if (ret < 0) {
++		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++		regulator_bulk_disable(ARRAY_SIZE(ams643xy01_supplies),
++				       ctx->supplies);
++		return ret;
++	}
++
++	return 0;
++}
++
++static int ams643xy01_unprepare(struct drm_panel *panel)
++{
++	struct ams643xy01 *ctx = to_ams643xy01(panel);
++
++	ams643xy01_off(ctx);
++
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	regulator_bulk_disable(ARRAY_SIZE(ams643xy01_supplies),
++			       ctx->supplies);
++
++	return 0;
++}
++
++static const struct drm_display_mode ams643xy01_mode = {
++	.clock = (1080 + 50 + 20 + 198) * (2400 + 21 + 2 + 9) * 60 / 1000,
++	.hdisplay = 1080,
++	.hsync_start = 1080 + 50,
++	.hsync_end = 1080 + 50 + 20,
++	.htotal = 1080 + 50 + 20 + 198,
++	.vdisplay = 2400,
++	.vsync_start = 2400 + 21,
++	.vsync_end = 2400 + 21 + 2,
++	.vtotal = 2400 + 21 + 2 + 9,
++	.width_mm = 67,
++	.height_mm = 149,
++	.type = DRM_MODE_TYPE_DRIVER,
++};
++
++static int ams643xy01_get_modes(struct drm_panel *panel,
++				struct drm_connector *connector)
++{
++	return drm_connector_helper_get_modes_fixed(connector, &ams643xy01_mode);
++}
++
++static int ams643xy01_enable(struct drm_panel *panel)
++{
++	struct ams643xy01 *ctx = to_ams643xy01(panel);
++	dev_info(&ctx->dsi->dev, "ams643xy01_enable called\n");
++	return 0;
++}
++
++static int ams643xy01_disable(struct drm_panel *panel)
++{
++	struct ams643xy01 *ctx = to_ams643xy01(panel);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
++	return dsi_ctx.accum_err;
++}
++
++static const struct drm_panel_funcs ams643xy01_panel_funcs = {
++	.prepare = ams643xy01_prepare,
++	.enable = ams643xy01_enable,
++	.disable = ams643xy01_disable,
++	.unprepare = ams643xy01_unprepare,
++	.get_modes = ams643xy01_get_modes,
++};
++
++static int ams643xy01_bl_update_status(struct backlight_device *bl)
++{
++	struct mipi_dsi_device *dsi = bl_get_data(bl);
++	u16 brightness = backlight_get_brightness(bl);
++	u8 payload[2] = { brightness >> 8, brightness & 0xff };
++	int ret;
++
++	ret = mipi_dsi_dcs_write(dsi, MIPI_DCS_SET_DISPLAY_BRIGHTNESS, payload, sizeof(payload));
++	return ret < 0 ? ret : 0;
++}
++
++static int ams643xy01_bl_get_brightness(struct backlight_device *bl)
++{
++	struct mipi_dsi_device *dsi = bl_get_data(bl);
++	u16 brightness;
++	int ret;
++
++	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++	ret = mipi_dsi_dcs_get_display_brightness_large(dsi, &brightness);
++	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++
++	return ret < 0 ? ret : brightness;
++}
++
++static const struct backlight_ops ams643xy01_bl_ops = {
++	.update_status = ams643xy01_bl_update_status,
++	.get_brightness = ams643xy01_bl_get_brightness,
++};
++
++static struct backlight_device *
++ams643xy01_create_backlight(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	const struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.brightness = 1023,
++		.max_brightness = 2047,
++	};
++
++	return devm_backlight_device_register(dev, dev_name(dev), dev, dsi,
++						&ams643xy01_bl_ops, &props);
++}
++
++static int ams643xy01_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	struct ams643xy01 *ctx;
++	int ret;
++
++	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
++	if (!ctx)
++		return -ENOMEM;
++
++	ret = devm_regulator_bulk_get_const(&dsi->dev,
++					    ARRAY_SIZE(ams643xy01_supplies),
++					    ams643xy01_supplies,
++					    &ctx->supplies);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "Failed to get regulators\n");
++
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
++	if (IS_ERR(ctx->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
++				     "Failed to get reset-gpios\n");
++
++	ctx->dsi = dsi;
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
++			  MIPI_DSI_MODE_LPM;
++
++	drm_panel_init(&ctx->panel, dev, &ams643xy01_panel_funcs,
++		       DRM_MODE_CONNECTOR_DSI);
++	ctx->panel.prepare_prev_first = true;
++
++	ctx->panel.backlight = ams643xy01_create_backlight(dsi);
++	if (IS_ERR(ctx->panel.backlight))
++		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
++				     "Failed to create backlight\n");
++
++	drm_panel_add(&ctx->panel);
++
++	ret = devm_mipi_dsi_attach(dev, dsi);
++	if (ret < 0) {
++		drm_panel_remove(&ctx->panel);
++		return dev_err_probe(dev, ret, "Failed to attach to DSI host\n");
++	}
++
++	return 0;
++}
++
++static void ams643xy01_remove(struct mipi_dsi_device *dsi)
++{
++	struct ams643xy01 *ctx = mipi_dsi_get_drvdata(dsi);
++
++	drm_panel_remove(&ctx->panel);
++}
++
++static const struct of_device_id ams643xy01_of_match[] = {
++	{ .compatible = "samsung,ams643xy01" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, ams643xy01_of_match);
++
++static struct mipi_dsi_driver ams643xy01_driver = {
++	.probe = ams643xy01_probe,
++	.remove = ams643xy01_remove,
++	.driver = {
++		.name = "panel-samsung-ams643xy01",
++		.of_match_table = ams643xy01_of_match,
++	},
++};
++module_mipi_dsi_driver(ams643xy01_driver);
++
++MODULE_DESCRIPTION("DRM driver for Samsung AMS643XY01 AMOLED DSI panel");
++MODULE_LICENSE("GPL");
