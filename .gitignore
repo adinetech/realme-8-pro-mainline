@@ -1,0 +1,44 @@
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+
+# Large binary dumps, backups, build outputs, and firmware blobs
+backups/
+out/
+device_dump/
+repos/
+mainline/images/
+mainline/firmware/
+mainline/extracted/
+*.img
+*.dtb
+*.cpio.gz
+*.ko
+*.bin
+*.mbn
+*.mdt
+*.b[0-9][0-9]
+
+# Keep experimental debug diff out of clean commits
+patches/0004-experimental-debug-diffs.patch
+
+# Local handover / agent context (never publish)
+HANDOVER.md
+AGENTS.md
+CLAUDE.md
+.opencode/
+.claude/
+.cursor/
+*.llm.md
+
+# Local signing keys and credentials (never publish)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+secrets/
