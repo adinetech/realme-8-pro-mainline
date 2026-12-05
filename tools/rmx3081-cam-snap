@@ -1,17 +1,55 @@
 #!/bin/sh
 # RMX3081 HI846 ultrawide snapshot helper.
 # Configures HI846 -> CSIPHY1 -> CSID0 -> VFE0 RDI0 -> /dev/video0 and
-# captures one packed 10-bit 1632x1224 pGAA frame.
+# captures one packed 10-bit pGAA frame. Supports 2MP (1632x1224, default
+# on older Layer 7B images) and full-resolution 8MP (3264x2448) modes.
 set -u
 
-OUT=${1:-/tmp/frame.raw}
-case "$OUT" in
-  -h|--help)
-    echo "usage: rmx3081-cam-snap [output.raw]" >&2
-    exit 0
+MODE=${RMX3081_MODE:-8mp}
+OUT=/tmp/frame.raw
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode)
+      [ $# -ge 2 ] || { echo "rmx3081-cam-snap: --mode needs 2mp or 8mp" >&2; exit 2; }
+      MODE=$2
+      shift 2
+      ;;
+    --mode=*)
+      MODE=${1#*=}
+      shift
+      ;;
+    -h|--help)
+      echo "usage: rmx3081-cam-snap [--mode 2mp|8mp] [output.raw]" >&2
+      exit 0
+      ;;
+    -*)
+      echo "usage: rmx3081-cam-snap [--mode 2mp|8mp] [output.raw]" >&2
+      exit 2
+      ;;
+    *)
+      OUT=$1
+      shift
+      ;;
+  esac
+done
+
+case "$MODE" in
+  2mp)
+    WIDTH=1632
+    HEIGHT=1224
+    EXPECTED=2506752
+    DEF_EXPOSURE=1800
+    DEF_ANALOGUE_GAIN=96
     ;;
-  -*)
-    echo "usage: rmx3081-cam-snap [output.raw]" >&2
+  8mp)
+    WIDTH=3264
+    HEIGHT=2448
+    EXPECTED=9987840
+    DEF_EXPOSURE=2200
+    DEF_ANALOGUE_GAIN=128
+    ;;
+  *)
+    echo "rmx3081-cam-snap: unknown mode '$MODE' (use 2mp or 8mp)" >&2
     exit 2
     ;;
 esac
@@ -24,8 +62,8 @@ LIBPATH="$CAMTOOLS/lib/aarch64-linux-gnu"
   exit 1
 }
 
-mctl() { timeout -k 2 10 "$LOADER" --library-path "$LIBPATH" "$CAMTOOLS/media-ctl" "$@"; }
-vctl() { timeout -k 2 10 "$LOADER" --library-path "$LIBPATH" "$CAMTOOLS/v4l2-ctl" "$@"; }
+mctl() { timeout -k 3 15 "$LOADER" --library-path "$LIBPATH" "$CAMTOOLS/media-ctl" "$@"; }
+vctl() { timeout -k 3 15 "$LOADER" --library-path "$LIBPATH" "$CAMTOOLS/v4l2-ctl" "$@"; }
 cleanup() {
   pkill -f '[v]4l2-ctl' 2>/dev/null || true
   pkill -f '[m]edia-ctl' 2>/dev/null || true
@@ -47,7 +85,7 @@ mctl -d "$MEDIA" -l '"hi846 13-0022":0 -> "msm_csiphy1":0 [1], "msm_csiphy1":1 -
 for pad in '"hi846 13-0022":0' '"msm_csiphy1":0' '"msm_csiphy1":1' \
            '"msm_csid0":0' '"msm_csid0":1' '"msm_vfe0_rdi0":0' '"msm_vfe0_rdi0":1'
 do
-  mctl -d "$MEDIA" -V "$pad [fmt:SGBRG10_1X10/1632x1224 field:none]" || exit 1
+  mctl -d "$MEDIA" -V "$pad [fmt:SGBRG10_1X10/${WIDTH}x${HEIGHT} field:none]" || exit 1
 done
 
 SENSOR=$(mctl -d "$MEDIA" -e 'hi846 13-0022') || exit 1
@@ -57,17 +95,16 @@ VIDEO=$(mctl -d "$MEDIA" -e 'msm_vfe0_video0') || exit 1
   exit 1
 }
 
-EXPOSURE=${RMX3081_EXPOSURE:-1800}
-ANALOGUE_GAIN=${RMX3081_ANALOGUE_GAIN:-96}
+EXPOSURE=${RMX3081_EXPOSURE:-$DEF_EXPOSURE}
+ANALOGUE_GAIN=${RMX3081_ANALOGUE_GAIN:-$DEF_ANALOGUE_GAIN}
 DIGITAL_GAIN=${RMX3081_DIGITAL_GAIN:-512}
 vctl -d "$SENSOR" -c "exposure=$EXPOSURE,analogue_gain=$ANALOGUE_GAIN,digital_gain=$DIGITAL_GAIN" || exit 1
-vctl -d "$VIDEO" --set-fmt-video=width=1632,height=1224,pixelformat=pGAA \
+vctl -d "$VIDEO" --set-fmt-video=width="$WIDTH",height="$HEIGHT",pixelformat=pGAA \
   --stream-mmap --stream-count=1 --stream-to="$OUT" || exit 1
 
-EXPECTED=2506752
 ACTUAL=$(wc -c < "$OUT" 2>/dev/null || echo 0)
 [ "$ACTUAL" -eq "$EXPECTED" ] || {
   echo "rmx3081-cam-snap: short frame: $ACTUAL bytes (expected $EXPECTED)" >&2
   exit 1
 }
-echo "$OUT: $ACTUAL bytes, 1632x1224 pGAA (exposure=$EXPOSURE analogue_gain=$ANALOGUE_GAIN digital_gain=$DIGITAL_GAIN)"
+echo "$OUT: $ACTUAL bytes, ${WIDTH}x${HEIGHT} pGAA (mode=$MODE exposure=$EXPOSURE analogue_gain=$ANALOGUE_GAIN digital_gain=$DIGITAL_GAIN)"

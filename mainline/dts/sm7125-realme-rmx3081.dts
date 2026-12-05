@@ -1022,7 +1022,7 @@
 		port {
 			hi846_ep: endpoint {
 				data-lanes = <0 1 2 3>;
-				link-frequencies = /bits/ 64 <80000000 200000000>;
+				link-frequencies = /bits/ 64 <80000000 200000000 288000000>;
 				remote-endpoint = <&csiphy1_ep>;
 			};
 		};

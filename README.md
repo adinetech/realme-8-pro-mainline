@@ -37,7 +37,7 @@ support.
 | Desktop / input | Working | Sway, Waybar, on-screen keyboard, touch and hardware keys |
 | USB / Type-C | Working | RNDIS/SSH, dual-role 5 V Type-C sink, OTG host, HID and mass storage |
 | Bluetooth | Working (Layer 6 image) | `wcn399x`, `hci0`, `bluetoothd`; stable placeholder locally administered public BD_ADDR `02:00:00:00:00:01` |
-| Ultrawide camera | Working (Layer 7B image) | `HI846` at `0x0846` on PM8008/CCI0/CAMSS/CSIPHY1; real `1632x1224` packed 10-bit RAW capture to `/dev/video0` verified |
+| Ultrawide camera | Working (Layer 8 image) | `HI846` at `0x0846` on PM8008/CCI0/CAMSS/CSIPHY1; 4-lane `288 MHz` `3264x2448` and `1632x1224` packed 10-bit RAW capture to `/dev/video0` verified |
 | Storage | Working | UFS and microSD |
 | Haptics / flash LED | Working | `pm6150_vib`, `pm6150l_flash` |
 | RGB status LED | Working | PM6150L `rgb:status` on LPG channels 1/2/3 |
@@ -118,22 +118,37 @@ modules auto-load, `rmx3081_battery` settles at `Charging` with about
 `+289 mA`, UPower reports `state: charging` with about `1.29 W`, `rgb:status`
 is present, and the Type-C source is online at 5 V.
 
+### Full-resolution 8MP mode
+
+Layer 8 adds `mainline/patches/0005-media-i2c-hi846-add-3264x2448-8mp-mode.patch`
+with the downstream 4-lane `3264x2448` register sequence, `frame_len = 2526`
+and the full-sensor crop. The sensor endpoint now also advertises
+`288000000` Hz alongside `80000000` and `200000000`; the sensor's link-frequency
+control reports `288 MHz` in this mode. The VFE0 RDI0 capture format is
+`3264x2448` `pGAA`, with `link_frequency=2 (288000000)` verified after reboot.
+
 ### Persistent HI846 snapshots
 
 The persistent rootfs keeps `media-ctl`, `v4l2-ctl` and their runtime libraries
 in `/usr/local/camtools`, with `/usr/local/bin/rmx3081-cam-snap` (mode `0755`).
 The helper configures `HI846 -> CSIPHY1 -> CSID0 -> VFE0 RDI0 -> /dev/video0`
-for `1632x1224` `pGAA`, applies exposure `1800`, analogue gain `96` and digital
-gain `512`, then captures one frame under `timeout -k 2 10`. The default output
-is `/tmp/frame.raw`; `RMX3081_EXPOSURE`, `RMX3081_ANALOGUE_GAIN` and
-`RMX3081_DIGITAL_GAIN` override the controls. A boot hook bind-mounts the
-persistent `/usr/local` into the initramfs control shell, so the command works
-immediately after reboot without `/tmp` staging.
+and captures one frame under `timeout -k 3 15`. It supports `--mode 2mp`
+(`1632x1224`, exposure `1800`, analogue gain `96`) and `--mode 8mp`
+(`3264x2448`, exposure `2200`, analogue gain `128`); 8MP is the default. The
+output defaults to `/tmp/frame.raw`, and `RMX3081_EXPOSURE`,
+`RMX3081_ANALOGUE_GAIN`, `RMX3081_DIGITAL_GAIN` and `RMX3081_MODE` override the
+defaults. A boot hook bind-mounts the persistent `/usr/local` into the
+initramfs control shell, so the command works immediately after reboot without
+`/tmp` staging.
 
-`tools/hi846_raw2png.py` converts the packed MIPI CSI-2 10-bit SGBRG frame to
-RGB. It handles the 2048-byte VFE line stride, debayers, white-balances and
-applies the sRGB transfer curve, then reports dimensions and RAW/PNG min, max,
-mean and non-zero dynamic range:
+The native 8MP VFE line stride is 4080 bytes (the active 10-bit data already
+meets the driver's alignment), giving a 9,987,840-byte frame.
+`tools/hi846_raw2png.py` also accepts the 4096-byte-line 10,027,008-byte variant.
+It auto-detects 2MP versus 8MP from file size, unpacks the packed SGBRG10 data,
+applies black-level correction (64 DN by default), radial lens-shading
+compensation, gray-world or daylight white balance, a 3x3 sRGB CCM, soft
+highlight rolloff, sRGB gamma and an unsharp mask, then reports dimensions and
+RAW/PNG min, max, mean and non-zero dynamic range:
 
 ```sh
 python3 tools/hi846_raw2png.py /tmp/rmx3081_hi846.raw /tmp/rmx3081_hi846.png
