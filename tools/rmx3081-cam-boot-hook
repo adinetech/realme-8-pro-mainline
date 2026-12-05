@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run from the persistent rootfs chroot during boot. The SSH control shell
+# lives in the initramfs, so expose the persistent /usr/local there.
+[ -d /usr/local/camtools ] && [ -x /usr/local/bin/rmx3081-cam-snap ] || exit 0
+mkdir -p /proc/1/root/usr/local 2>/dev/null || exit 0
+mount --bind /usr/local /proc/1/root/usr/local 2>/dev/null || true
+exit 0

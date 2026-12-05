@@ -1,0 +1,73 @@
+#!/bin/sh
+# RMX3081 HI846 ultrawide snapshot helper.
+# Configures HI846 -> CSIPHY1 -> CSID0 -> VFE0 RDI0 -> /dev/video0 and
+# captures one packed 10-bit 1632x1224 pGAA frame.
+set -u
+
+OUT=${1:-/tmp/frame.raw}
+case "$OUT" in
+  -h|--help)
+    echo "usage: rmx3081-cam-snap [output.raw]" >&2
+    exit 0
+    ;;
+  -*)
+    echo "usage: rmx3081-cam-snap [output.raw]" >&2
+    exit 2
+    ;;
+esac
+
+CAMTOOLS=/usr/local/camtools
+LOADER="$CAMTOOLS/ld-linux-aarch64.so.1"
+LIBPATH="$CAMTOOLS/lib/aarch64-linux-gnu"
+[ -x "$LOADER" ] && [ -x "$CAMTOOLS/media-ctl" ] && [ -x "$CAMTOOLS/v4l2-ctl" ] || {
+  echo "rmx3081-cam-snap: camera tools missing from $CAMTOOLS" >&2
+  exit 1
+}
+
+mctl() { timeout -k 2 10 "$LOADER" --library-path "$LIBPATH" "$CAMTOOLS/media-ctl" "$@"; }
+vctl() { timeout -k 2 10 "$LOADER" --library-path "$LIBPATH" "$CAMTOOLS/v4l2-ctl" "$@"; }
+cleanup() {
+  pkill -f '[v]4l2-ctl' 2>/dev/null || true
+  pkill -f '[m]edia-ctl' 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+case "$OUT" in
+  */*) OUT_DIR=${OUT%/*} ;;
+  *)   OUT_DIR=. ;;
+esac
+mkdir -p "$OUT_DIR" 2>/dev/null || {
+  echo "rmx3081-cam-snap: cannot create output directory for $OUT" >&2
+  exit 1
+}
+
+MEDIA=/dev/media0
+mctl -d "$MEDIA" -r || exit 1
+mctl -d "$MEDIA" -l '"hi846 13-0022":0 -> "msm_csiphy1":0 [1], "msm_csiphy1":1 -> "msm_csid0":0 [1], "msm_csid0":1 -> "msm_vfe0_rdi0":0 [1]' || exit 1
+for pad in '"hi846 13-0022":0' '"msm_csiphy1":0' '"msm_csiphy1":1' \
+           '"msm_csid0":0' '"msm_csid0":1' '"msm_vfe0_rdi0":0' '"msm_vfe0_rdi0":1'
+do
+  mctl -d "$MEDIA" -V "$pad [fmt:SGBRG10_1X10/1632x1224 field:none]" || exit 1
+done
+
+SENSOR=$(mctl -d "$MEDIA" -e 'hi846 13-0022') || exit 1
+VIDEO=$(mctl -d "$MEDIA" -e 'msm_vfe0_video0') || exit 1
+[ -n "$SENSOR" ] && [ -n "$VIDEO" ] || {
+  echo "rmx3081-cam-snap: could not resolve sensor/video nodes" >&2
+  exit 1
+}
+
+EXPOSURE=${RMX3081_EXPOSURE:-1800}
+ANALOGUE_GAIN=${RMX3081_ANALOGUE_GAIN:-96}
+DIGITAL_GAIN=${RMX3081_DIGITAL_GAIN:-512}
+vctl -d "$SENSOR" -c "exposure=$EXPOSURE,analogue_gain=$ANALOGUE_GAIN,digital_gain=$DIGITAL_GAIN" || exit 1
+vctl -d "$VIDEO" --set-fmt-video=width=1632,height=1224,pixelformat=pGAA \
+  --stream-mmap --stream-count=1 --stream-to="$OUT" || exit 1
+
+EXPECTED=2506752
+ACTUAL=$(wc -c < "$OUT" 2>/dev/null || echo 0)
+[ "$ACTUAL" -eq "$EXPECTED" ] || {
+  echo "rmx3081-cam-snap: short frame: $ACTUAL bytes (expected $EXPECTED)" >&2
+  exit 1
+}
+echo "$OUT: $ACTUAL bytes, 1632x1224 pGAA (exposure=$EXPOSURE analogue_gain=$ANALOGUE_GAIN digital_gain=$DIGITAL_GAIN)"

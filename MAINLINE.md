@@ -97,6 +97,18 @@ Layer 7B adds `mainline/patches/0004-media-i2c-hi846-clear-positive-pm-success.p
 
 Layer 7B also preserves Layer 6: after the capture reboot, `hci0` powers on and starts discovery at `02:00:00:00:00:01`, both charger/status modules auto-load, `rmx3081_battery` settles at `Charging` with about `+289 mA`, UPower reports `state: charging` with about `1.29 W`, `rgb:status` is present, and the Type-C source is online at 5 V. The verified image is preserved as the current golden backup `backups/mainline-6.14.7-layer7b-cam-hi846-capture.img`; the `#64`, Layer 4, Layer 5, Layer 6 and Layer 7 images remain untouched.
 
+### Persistent HI846 snapshot tooling
+
+Layer 7B's capture path is wrapped by `/usr/local/bin/rmx3081-cam-snap` (mode `0755`), installed with `media-ctl`, `v4l2-ctl`, the aarch64 glibc loader and runtime libraries in `/usr/local/camtools/`. The helper resets and configures the media graph, sets `SGBRG10_1X10/1632x1224` on the sensor, CSIPHY1, CSID0 and VFE0 RDI0 pads, selects `pGAA` on the video node, applies exposure `1800`, analogue gain `96` and digital gain `512`, and streams one frame under `timeout -k 2 10`. It defaults to `/tmp/frame.raw`, creates the output directory, verifies the exact 2,506,752-byte frame size and cleans up stale capture processes. `RMX3081_EXPOSURE`, `RMX3081_ANALOGUE_GAIN` and `RMX3081_DIGITAL_GAIN` override the controls.
+
+The SSH control shell starts in the initramfs, so a persistent-rootfs boot hook bind-mounts the persistent `/usr/local` into that namespace before Sway starts. Both the active rootfs and the UFS fallback image carry the tools. After a real reboot, `/usr/local/bin/rmx3081-cam-snap /tmp/frame.raw` succeeds with `/tmp` initially absent and Layer 6/7B UPower, Bluetooth `02:00:00:00:00:01`, `rgb:status` and HI846 probe checks intact.
+
+`tools/hi846_raw2png.py` is the host-side converter. It unpacks four 10-bit pixels per five bytes from each 2040-byte active line (the VFE pads lines to 2048 bytes), debayers SGBRG, applies gray-world white balance and sRGB gamma, and prints dimensions plus RAW/PNG min, max, mean and non-zero dynamic range:
+
+```sh
+python3 tools/hi846_raw2png.py /tmp/rmx3081_hi846.raw /tmp/rmx3081_hi846.png
+```
+
 ### Charger live checkpoint
 
 Read-only checks on the live `6.14.7-sm7125+` system confirmed:

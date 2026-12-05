@@ -118,6 +118,27 @@ modules auto-load, `rmx3081_battery` settles at `Charging` with about
 `+289 mA`, UPower reports `state: charging` with about `1.29 W`, `rgb:status`
 is present, and the Type-C source is online at 5 V.
 
+### Persistent HI846 snapshots
+
+The persistent rootfs keeps `media-ctl`, `v4l2-ctl` and their runtime libraries
+in `/usr/local/camtools`, with `/usr/local/bin/rmx3081-cam-snap` (mode `0755`).
+The helper configures `HI846 -> CSIPHY1 -> CSID0 -> VFE0 RDI0 -> /dev/video0`
+for `1632x1224` `pGAA`, applies exposure `1800`, analogue gain `96` and digital
+gain `512`, then captures one frame under `timeout -k 2 10`. The default output
+is `/tmp/frame.raw`; `RMX3081_EXPOSURE`, `RMX3081_ANALOGUE_GAIN` and
+`RMX3081_DIGITAL_GAIN` override the controls. A boot hook bind-mounts the
+persistent `/usr/local` into the initramfs control shell, so the command works
+immediately after reboot without `/tmp` staging.
+
+`tools/hi846_raw2png.py` converts the packed MIPI CSI-2 10-bit SGBRG frame to
+RGB. It handles the 2048-byte VFE line stride, debayers, white-balances and
+applies the sRGB transfer curve, then reports dimensions and RAW/PNG min, max,
+mean and non-zero dynamic range:
+
+```sh
+python3 tools/hi846_raw2png.py /tmp/rmx3081_hi846.raw /tmp/rmx3081_hi846.png
+```
+
 ### Recent findings
 
 - Moving `rmtfs_mem` to a Slot-2 address (`0x8ae00000`) did not avoid the
