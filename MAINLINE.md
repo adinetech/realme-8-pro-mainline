@@ -17,6 +17,7 @@ Mainline Linux `6.14.7-sm7125+` bring-up on **Realme 8 Pro** (`RMX3081`, Snapdra
 | **Thermals & RTC** | Working | `qcom-tsens` (`thermal_zone0..24`), `pm6150l-thermal`, `pm6150-thermal`, battery `batt_therm` on PM6150L `ADC5_GPIO4_100K_PU` (`0x55`), `/dev/rtc0` |
 | **USB (`dwc3` + `pm6150_typec`)** | Working | USB RNDIS SSH, `pm6150_typec` + `pm6150_vbus`, OTG Host/HID/Storage (`=y`); dual-role 5 V Type-C sink in test image |
 | **Bluetooth** | Working (Layer 6 image) | `wcn399x` (`hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y`); stable placeholder locally administered public BD_ADDR `02:00:00:00:00:01` via `local-bd-address` in the `&uart3` `bluetooth` child |
+| **Ultrawide camera (`HI846`)** | Probe working (Layer 7 image) | PM8008 camera power + CCI0 master 1 + CAMSS/CSIPHY1; `hi846` reads chip ID `0x0846` and `media-ctl` exposes the 4-lane pipeline, while CSI-2 frame DMA capture is the next step |
 | **Battery** | Working (Layer 5 image) | `qcom_qg` + sane `batt_therm`; `pm6150_chgr_minimal` auto-loads at boot, and `rmx3081_battery_status` gives UPower accurate `rmx3081_battery` status from Type-C online + current (`1800/2000 mA`, `FULLON_CHARGE`) |
 | **Wi-Fi (`WCN3990`)** | Blocked | `ath10k_snoc` binds, `rmtfs_mem` `SMC 0x42000c16` (`HLOS+MSS_MSA`) deadlocks `QHEE` (`EL2`) |
 | **Audio (`ADSP` / `LPASS`)** | Blocked | QDSP6/SoundWire/`wcd937x` wired, `adsp.mdt` (`pas_id=1`) rejected by `TZ` (`0xffcfffbb` / `-22`) |
@@ -50,9 +51,9 @@ docker run --rm -v "$PWD:/work" -v rmx3081_mainline_src:/src -w /work rmx3081-ma
 python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --partition_name boot --partition_size 67108864 --key build/testkey_rsa2048.pem --algorithm SHA256_RSA2048
 ```
 
-## 5. Verified Type-C / RGB / Charger Checkpoints (`2026-12-05`)
+## 5. Verified Hardware Checkpoints (`2026-12-05`)
 
-> `out/` and `backups/` are Git-ignored local artifacts. The images below document verified milestones; they are not committed. The known-good `#64` baseline is `backups/mainline-6.14.7-layer3-usbhid.img` (SHA-256 `6b0c3eaf7e5ed8033505e2bbd28b8cf3942e99e86ec766ae8e4e74f04df33eaa`) and the Layer 4 charger image is `backups/mainline-6.14.7-layer4-charger.img` (SHA-256 `e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`); both must remain untouched. The previous Layer 5 UPower golden image is `backups/mainline-6.14.7-layer5-upower.img` (SHA-256 `7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`) and must also remain untouched. The current Layer 6 Bluetooth golden image is `backups/mainline-6.14.7-layer6-bt.img` (SHA-256 `de52c94d2e1e062f1a4a1d9886582849d6d1913d982ad01d3edbfd7f2919a606`).
+> `out/` and `backups/` are Git-ignored local artifacts. The images below document verified milestones; they are not committed. The known-good `#64` baseline is `backups/mainline-6.14.7-layer3-usbhid.img` (SHA-256 `6b0c3eaf7e5ed8033505e2bbd28b8cf3942e99e86ec766ae8e4e74f04df33eaa`), the Layer 4 charger image is `backups/mainline-6.14.7-layer4-charger.img` (SHA-256 `e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`), the Layer 5 UPower image is `backups/mainline-6.14.7-layer5-upower.img` (SHA-256 `7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`), and the Layer 6 Bluetooth image is `backups/mainline-6.14.7-layer6-bt.img` (SHA-256 `de52c94d2e1e062f1a4a1d9886582849d6d1913d982ad01d3edbfd7f2919a606`). All four must remain untouched. The current Layer 7 camera golden image is `backups/mainline-6.14.7-layer7-cam-hi846.img` (SHA-256 `5cd1b94d95160b14b4b5d28b8ebfcbfccdfb5c6d7960045e52f3feb49f472279`).
 
 | Step | Local artifact | SHA-256 | Verified result |
 | :--- | :--- | :--- | :--- |
@@ -62,6 +63,7 @@ python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --
 | **4 — boot-integrated charger golden image** | `out/mainline-6.14.7-layer4-charger.img` → `backups/mainline-6.14.7-layer4-charger.img` | `e1ccf48b7e71…` | Initramfs builds and auto-loads `pm6150_chgr_minimal.ko`; verified across a real reboot with `FULLON_CHARGE`, negative cell current, `rgb:status`, and the 5 V Type-C sink |
 | **5 — UPower status golden image** | `out/mainline-6.14.7-layer5-upower.img` → `backups/mainline-6.14.7-layer5-upower.img` | `7f3b9da59db9…` | `qcom_qg` is `scope=Device`; `rmx3081_battery_status` forwards real telemetry and reports `Charging`; UPower shows `rmx3081_battery` as the single system battery with positive energy rate |
 | **6 — Bluetooth golden image** | `out/mainline-6.14.7-layer6-bt.img` → `backups/mainline-6.14.7-layer6-bt.img` | `de52c94d2e1e062f1a4a1d9886582849d6d1913d982ad01d3edbfd7f2919a606` | `&uart3` supplies a stable `local-bd-address`; `hci0` is a configured `public` controller at `02:00:00:00:00:01` on boot, `bluetoothctl` power/scan works without manual `public-addr`, and Layer 5 charging/UPower/`rgb:status`/5 V sink remain working |
+| **7 — HI846 ultrawide camera probe golden image** | `out/mainline-6.14.7-layer7-cam-hi846.img` → `backups/mainline-6.14.7-layer7-cam-hi846.img` | `5cd1b94d95160b14b4b5d28b8ebfcbfccdfb5c6d7960045e52f3feb49f472279` | PM8008 regulators + CCI0 master 1 + CAMSS/CSIPHY1 bring up `HI846` with chip ID `0x0846` and zero-based 4-lane `data-lanes = <0 1 2 3>`; the `media-ctl` pipeline is active, while raw CSI-2 frame DMA capture remains the next step |
 
 The charger driver is an out-of-tree module from [asidko/pm6150-charger-mainline](https://github.com/asidko/pm6150-charger-mainline) (GPL-2.0). Its unmodified v0.4 source is vendored in `mainline/modules/pm6150_chgr_minimal/` with the upstream license and author credit preserved. `mainline/build_layer2.sh` builds it out-of-tree against the target kernel, places it in the initramfs, and `/init` loads it with `enable_writes=1 reassert_period_ms=1000 term_capacity=100` before USB/userspace startup.
 
@@ -74,6 +76,21 @@ The companion `mainline/patches/0001-power-supply-qcom_qg-expose-scope-device.pa
 ### Bluetooth BD_ADDR integration
 
 `qca_check_bdaddr()` marks the WCN3990 default NVM address with `HCI_QUIRK_USE_BDADDR_PROPERTY`; without a `local-bd-address` property the controller stays `HCI_UNCONFIGURED` and BlueZ reports `No default controller available`. The `&uart3` `bluetooth` child supplies a stable placeholder locally administered public BD_ADDR `02:00:00:00:00:01`. The `bluetooth-controller.yaml` binding stores address bytes least-significant first, so the DTS literal is `[01 00 00 00 00 02]`. Layer 6 keeps the existing `qca/crbtfw21.tlv` rampatch and `qca/crnv21.bin` NVM firmware, and `hci0` is immediately available to `bluetoothctl` after boot.
+
+### HI846 camera integration
+
+Layer 7 wires the RMX3081 ultrawide camera through the mainline PM8008 MFD/regulator, Qualcomm CCI and CAMSS drivers. The PM8008 is on `i2c9` at address `0x08`; `pm8008_l4` provides 2.8 V `VANA`, `pm8008_l5` provides 1.8 V `VIO`, and a GPIO70 fixed regulator provides 1.2 V `VDIG`. `mainline/patches/0002-mfd-qcom-pm8008-allow-regulator-only-without-irq.patch` adds a regulator-only fallback because the PM8008 interrupt output is not connected on this board.
+
+The HI846 is on CCI0 master 1 at 7-bit address `0x22` (the stock `slave_addr:0x44` value is 8-bit). It uses CAMSS CSIPHY1, CAM_CC MCLK4 at 24 MHz and reset GPIO32. Both endpoints use the mainline zero-based lane mapping `data-lanes = <0 1 2 3>`; the stock one-based DTS value must not be copied directly. `mainline/patches/0003-media-i2c-hi846-check-selected-mode-lane-table.patch` makes format changes validate the newly selected mode's 2-lane/4-lane register table.
+
+The clean Layer 7 image was built with `build_layer2.sh`, AVB-signed, flashed to `boot`, and verified across a real reboot:
+
+* The PM8008 driver binds at `9-0008` and exposes `pm8008_l1` through `pm8008_l7`. The HI846 reports `chip id 08 46 using 4 mipi lanes` on `13-0022`.
+* `media-ctl` exposes `HI846 -> CSIPHY1 -> CSID0 -> VFE0 RDI0 -> /dev/video0`; the links can be enabled and the sensor/CSID/VFE formats configured through V4L2.
+* CSI-2 frame DMA is still the next step: `v4l2-ctl --stream-mmap` times out and leaves a 0-byte capture file. Layer 7 therefore claims probe and media-topology bring-up only, not a verified camera frame.
+* Layer 6 remains functional: `hci0` powers on and starts discovery at `02:00:00:00:00:01`, both charger/status modules auto-load, `rmx3081_battery` reports `Charging` with about `+296 mA`, UPower reports charging, `rgb:status` is present, and the Type-C source is online at 5 V.
+
+The verified image is preserved as the current golden backup `backups/mainline-6.14.7-layer7-cam-hi846.img`; the `#64`, Layer 4, Layer 5 and Layer 6 images remain untouched.
 
 ### Charger live checkpoint
 
@@ -90,4 +107,4 @@ Read-only checks on the live `6.14.7-sm7125+` system confirmed:
 * **Layer 6 Bluetooth validation:** the AVB-signed 64 MiB image `out/mainline-6.14.7-layer6-bt.img` (SHA-256 `de52c94d2e1e062f1a4a1d9886582849d6d1913d982ad01d3edbfd7f2919a606`) was flashed to `boot` and verified across a real reboot. Before the DTS change, the live Option A proof on the running Layer 5 system used `mgmt.select 0` and `mgmt.public-addr 02:00:00:00:00:02`: `hci0` became a configured `public` controller, `bluetoothctl power on` succeeded, and a brief scan found nearby devices with no new Bluetooth/HCI errors.
 * With the DT property, the controller configures automatically at boot with the placeholder locally administered address `02:00:00:00:00:01`; `bluetoothctl list`, `show`, `power on`, and a brief `scan on` all work without manual `public-addr`. The `wcn399x` firmware still loads `qca/crbtfw21.tlv` and `qca/crnv21.bin`; the only related `dmesg` warning remains the pre-existing boot-time `Frame reassembly failed (-84)` during firmware download.
 * Layer 5 features were re-checked after the Layer 6 reboot: both modules auto-load, `rmx3081_battery` reports `Charging`, UPower reports the system battery with positive energy rate, `rgb:status` is present, and the Type-C source is online at 5 V.
-* The verified image is preserved as the current golden backup `backups/mainline-6.14.7-layer6-bt.img`; the `#64`, Layer 4 and Layer 5 images remain untouched.
+* The verified image is preserved as the Layer 6 golden backup `backups/mainline-6.14.7-layer6-bt.img`; the `#64`, Layer 4 and Layer 5 images remain untouched.

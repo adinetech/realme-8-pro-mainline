@@ -10,16 +10,23 @@ Public working tree for the mainline Linux bring-up on the Realme 8 Pro
 
 ## Hardware status
 
-The known-good rollback baseline is checkpoint `#64`, and the previous
-golden images are `backups/mainline-6.14.7-layer4-charger.img` (SHA-256
-`e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`) and
+The known-good rollback baseline is checkpoint `#64`
+(`backups/mainline-6.14.7-layer3-usbhid.img`, SHA-256
+`6b0c3eaf7e5ed8033505e2bbd28b8cf3942e99e86ec766ae8e4e74f04df33eaa`).
+The previous golden images are
+`backups/mainline-6.14.7-layer4-charger.img` (SHA-256
+`e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`),
 `backups/mainline-6.14.7-layer5-upower.img` (SHA-256
-`7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`); the
-`#64`, Layer 4 and Layer 5 images must remain untouched. The current golden
-image is `backups/mainline-6.14.7-layer6-bt.img` (SHA-256
-`de52c94d2e1e062f1a4a1d9886582849d6d1913d982ad01d3edbfd7f2919a606`), which gives `wcn399x` a stable placeholder locally
-administered public BD_ADDR `02:00:00:00:00:01`, starts charging
-automatically and exposes an accurate UPower battery status.
+`7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`), and
+`backups/mainline-6.14.7-layer6-bt.img` (SHA-256
+`de52c94d2e1e062f1a4a1d9886582849d6d1913d982ad01d3edbfd7f2919a606`).
+The `#64`, Layer 4, Layer 5 and Layer 6 images must remain untouched. The
+current golden image is `backups/mainline-6.14.7-layer7-cam-hi846.img`
+(SHA-256
+`5cd1b94d95160b14b4b5d28b8ebfcbfccdfb5c6d7960045e52f3feb49f472279`),
+which brings up PM8008 camera power, CCI0, CAMSS/CSIPHY1 and the HI846
+ultrawide sensor while preserving the Layer 6 Bluetooth, charging and UPower
+support.
 
 | Subsystem | Status | Notes |
 | :--- | :--- | :--- |
@@ -29,6 +36,7 @@ automatically and exposes an accurate UPower battery status.
 | Desktop / input | Working | Sway, Waybar, on-screen keyboard, touch and hardware keys |
 | USB / Type-C | Working | RNDIS/SSH, dual-role 5 V Type-C sink, OTG host, HID and mass storage |
 | Bluetooth | Working (Layer 6 image) | `wcn399x`, `hci0`, `bluetoothd`; stable placeholder locally administered public BD_ADDR `02:00:00:00:00:01` |
+| Ultrawide camera | Probe working (Layer 7 image) | `HI846` at `0x0846` on CCI0/CAMSS/CSIPHY1; `media-ctl` topology active, CSI-2 frame DMA capture next |
 | Storage | Working | UFS and microSD |
 | Haptics / flash LED | Working | `pm6150_vib`, `pm6150l_flash` |
 | RGB status LED | Working | PM6150L `rgb:status` on LPG channels 1/2/3 |
@@ -37,7 +45,7 @@ automatically and exposes an accurate UPower battery status.
 | Wi-Fi | Blocked | `ath10k_snoc` binds, but the `QCOM_SCM_MP_ASSIGN` path hangs in QHEE |
 | Audio | Blocked | ADSP/GPU-zap authentication returns `0xffcfffbb` (`-22`) |
 | Cellular | Partial | Modem remoteproc boots; EFS/data setup is blocked by secure-memory assignment |
-| Cameras / IIO sensors | Not started | Not wired or enabled |
+| Other cameras / IIO sensors | Not started | The other camera sensors are not wired or enabled |
 
 ### Battery charging
 
@@ -79,6 +87,27 @@ bytes least-significant first, so the DTS literal is
 `qca/crnv21.bin` NVM firmware remain in use; `bluetoothctl list`, `show`,
 `power on`, and `scan on` work immediately after boot without manually
 assigning a public address.
+
+### Ultrawide camera bring-up
+
+Layer 7 enables the PM8008 camera regulators, CCI0 master 1, CAMSS/CSIPHY1 and
+the Hynix HI846 8 MP ultrawide sensor at 7-bit address `0x22`. The sensor uses
+MCLK4 at 24 MHz and the zero-based four-lane CSI-2 mapping
+`data-lanes = <0 1 2 3>`. The PM8008 driver runs in regulator-only mode
+because its interrupt output is not connected on this board.
+
+The clean Layer 7 image probes `hi846 13-0022` with chip ID `0x0846` and
+`using 4 mipi lanes`. `media-ctl` exposes the active pipeline
+`HI846 -> CSIPHY1 -> CSID0 -> VFE0 RDI0 -> /dev/video0`. Sensor, CSID and VFE
+formats can be configured through V4L2. CSI-2 frame DMA capture is the next
+step: the raw stream still times out with an empty capture file, so no camera
+frame is claimed as verified yet.
+
+Layer 7 keeps the Layer 6 Bluetooth address and firmware setup. Across a real
+reboot, `hci0` powers on and starts discovery, both charger/status modules
+auto-load, `rmx3081_battery` reports `Charging` with a positive battery
+current, UPower reports charging, `rgb:status` is present, and the Type-C
+source is online at 5 V.
 
 ### Recent findings
 
