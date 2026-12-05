@@ -18,16 +18,30 @@ The known-good rollback baseline is checkpoint `#64`.
 | OLED display | Working | Samsung `AMS643XY01`, `1080x2400`, DPU and hardware backlight |
 | GPU | Working | Adreno 618 with Freedreno; `SECVID_TRUST_CNTL` quirk |
 | Desktop / input | Working | Sway, Waybar, on-screen keyboard, touch and hardware keys |
-| USB | Working | RNDIS/SSH, Type-C, OTG host, HID and mass storage |
+| USB / Type-C | Working | RNDIS/SSH, dual-role 5 V Type-C sink, OTG host, HID and mass storage |
 | Bluetooth | Working | `wcn399x`, `hci0`, `bluetoothd` |
 | Storage | Working | UFS and microSD |
 | Haptics / flash LED | Working | `pm6150_vib`, `pm6150l_flash` |
-| Thermals / RTC | Working | `qcom-tsens`, PMIC thermal zones, `/dev/rtc0` |
-| Battery | Partial | Fuel gauge works; SMB5 charging is not supported |
+| RGB status LED | Working | PM6150L `rgb:status` on LPG channels 1/2/3 |
+| Thermals / RTC | Working | `qcom-tsens`, PMIC thermal zones, PM6150L ADC battery thermistor, `/dev/rtc0` |
+| Battery / charging | Working (out-of-tree module) | `qcom_qg` fuel gauge; SMB5 charging with software JEITA; verified 1.8 A ICL / 2 A FCC |
 | Wi-Fi | Blocked | `ath10k_snoc` binds, but the `QCOM_SCM_MP_ASSIGN` path hangs in QHEE |
 | Audio | Blocked | ADSP/GPU-zap authentication returns `0xffcfffbb` (`-22`) |
 | Cellular | Partial | Modem remoteproc boots; EFS/data setup is blocked by secure-memory assignment |
 | Cameras / IIO sensors | Not started | Not wired or enabled |
+
+### Battery charging
+
+Battery charging uses the out-of-tree `pm6150_chgr_minimal` driver from
+[asidko/pm6150-charger-mainline](https://github.com/asidko/pm6150-charger-mainline)
+(GPL-2.0). This repository provides the board DTS/build integration and
+verification results; it does not vendor the driver.
+
+On the RMX3081 test image, the module's default limits (`icl_ma=1800`,
+`fcc_ma=2000`) produced `FULLON_CHARGE` with stable SMB5 registers and no OV/UV
+or `dmesg` faults during a 90.6-second supervised run. Battery temperature
+stayed at 34.4–34.6 °C and cell current was about 0.73–0.76 A from a USB-C CDP
+source. See [MAINLINE.md](MAINLINE.md) for the full register-level checkpoint.
 
 ### Recent findings
 
