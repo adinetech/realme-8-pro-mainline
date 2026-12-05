@@ -36,6 +36,7 @@ rm -rf "$ROOT/usr/local/wifitools"
 mv "$ROOT/usr/local/.wifitools.layer9-new" "$ROOT/usr/local/wifitools"
 chmod 0755 "$ROOT/usr/local/bin/wpa_supplicant" "$ROOT/usr/local/bin/iw" \
     "$ROOT/usr/local/bin/udhcpc" "$ROOT/usr/local/bin/rmx3081-wifi-up" \
+    "$ROOT/usr/local/bin/rmx3081-pan-up" \
     "$ROOT/usr/local/bin/rmx3081-wifi-watch" \
     "$ROOT/usr/local/bin/rmx3081-cam-boot-hook" "$ROOT/usr/local/etc/udhcpc.script"
 rm -f "$ROOT/lib/firmware/mt7601u.bin"
@@ -59,6 +60,7 @@ rm -rf /tmp/rmx3081-layer9-install
 sync
 [ -L "$ROOT/lib/firmware/mt7601u.bin" ]
 [ -x "$ROOT/usr/local/bin/rmx3081-wifi-up" ]
+[ -x "$ROOT/usr/local/bin/rmx3081-pan-up" ]
 [ -x "$ROOT/usr/local/bin/rmx3081-wifi-watch" ]
 [ -x "$ROOT/usr/local/bin/wpa_supplicant" ]
 [ -x "$ROOT/usr/local/bin/iw" ]

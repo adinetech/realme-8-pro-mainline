@@ -16,7 +16,7 @@ Mainline Linux `6.14.7-sm7125+` bring-up on **Realme 8 Pro** (`RMX3081`, Snapdra
 | **PM6150L RGB status LED** | Working (test image) | `rgb:status` on LPG channels 1/2/3 (`CONFIG_LEDS_QCOM_LPG=y`, `CONFIG_LEDS_CLASS_MULTICOLOR=y`, `CONFIG_QCOM_PBS=y`, `CONFIG_PWM=y`) |
 | **Thermals & RTC** | Working | `qcom-tsens` (`thermal_zone0..24`), `pm6150l-thermal`, `pm6150-thermal`, battery `batt_therm` on PM6150L `ADC5_GPIO4_100K_PU` (`0x55`), `/dev/rtc0` |
 | **USB (`dwc3` + `pm6150_typec`)** | Working | USB RNDIS SSH, `pm6150_typec` + `pm6150_vbus`, OTG Host/HID/Storage (`=y`); dual-role 5 V Type-C sink in test image |
-| **Bluetooth** | Working (Layer 6 image) | `wcn399x` (`hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y`); stable placeholder locally administered public BD_ADDR `02:00:00:00:00:01` via `local-bd-address` in the `&uart3` `bluetooth` child |
+| **Bluetooth** | Working (BT-fix test image) | `wcn399x`, `hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y`; stable placeholder BD_ADDR `02:00:00:00:00:01`; `mainline/patches/0006-bluetooth-hci-qca-reset-ibs-state-on-power-off.patch` fixes stale WCN3990 IBS state, and BLE scan/GATT plus BR/EDR PAN are verified on `out/mainline-6.14.7-layer9-btfix.img` |
 | **Ultrawide camera (`HI846`)** | Working (Layer 8 image) | PM8008 camera power + CCI0 master 1 + CAMSS/CSIPHY1; `hi846` probes `0x0846`; 4-lane `288 MHz` `3264x2448` and `1632x1224` packed 10-bit RAW frames are captured through VFE0 RDI0 |
 | **Battery** | Working (Layer 5 image) | `qcom_qg` + sane `batt_therm`; `pm6150_chgr_minimal` auto-loads at boot, and `rmx3081_battery_status` gives UPower accurate `rmx3081_battery` status from Type-C online + current (`1800/2000 mA`, `FULLON_CHARGE`) |
 | **USB Wi-Fi (`MT7601U`)** | Auto-connect configured (Layer 9 image) | `CONFIG_MT7601U=y` supports `148f:7601`; persistent `mt7601u.bin`, `wpa_supplicant`, `iw`, `udhcpc`, and `rmx3081-wifi-up` verified on active/fallback rootfs; `rmx3081-wifi-watch` invokes the helper on boot/hotplug when `wlan0` has no IPv4; adapter association awaits physical USB-host connection |
@@ -81,6 +81,12 @@ The companion `mainline/patches/0001-power-supply-qcom_qg-expose-scope-device.pa
 ### Bluetooth BD_ADDR integration
 
 `qca_check_bdaddr()` marks the WCN3990 default NVM address with `HCI_QUIRK_USE_BDADDR_PROPERTY`; without a `local-bd-address` property the controller stays `HCI_UNCONFIGURED` and BlueZ reports `No default controller available`. The `&uart3` `bluetooth` child supplies a stable placeholder locally administered public BD_ADDR `02:00:00:00:00:01`. The `bluetooth-controller.yaml` binding stores address bytes least-significant first, so the DTS literal is `[01 00 00 00 00 02]`. Layer 6 keeps the existing `qca/crbtfw21.tlv` rampatch and `qca/crnv21.bin` NVM firmware, and `hci0` is immediately available to `bluetoothctl` after boot.
+
+The BT-fix test image adds `mainline/patches/0006-bluetooth-hci-qca-reset-ibs-state-on-power-off.patch`. The WCN3990/QCA power-off path left host-side IBS state and timers alive after the controller lost power, so a later setup could send frames without the required wake indication and fail with `Frame reassembly failed (-84)` and `Opcode 0x0c03 failed: -110`. The patch stops IBS work and timers, flushes queued data, and resets both IBS state machines to asleep in `qca_power_shutdown()`. On the rebuilt image `hci0` powers on, BLE discovery and a GATT connection work, and the S24 test phone's Bluetooth PAN profile provides DHCP and internet over `bnep0` while RNDIS remains attached.
+
+### Bluetooth tethering
+
+Install Alpine `bluez-tools` for `/usr/bin/bt-network`, pair and trust the NAP in `bluetoothctl`, and put `PAN_PEER=XX:XX:XX:XX:XX:XX` in a device-local `/usr/local/etc/rmx3081-pan.conf`. `/usr/local/bin/rmx3081-pan-up` connects the NAP, waits for `bnep0`, runs bounded DHCP, starts background lease renewal, and replaces the default route with the PAN gateway. `tools/udhcpc-default.script` now uses `ip route replace` so a Bluetooth, Wi-Fi, or Ethernet lease can take over from the RNDIS default route without a manual route delete.
 
 ### HI846 camera integration
 

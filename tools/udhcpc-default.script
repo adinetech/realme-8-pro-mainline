@@ -36,7 +36,7 @@ case "${1:-}" in
         while ip route del default dev "$interface" 2>/dev/null; do :; done
         if [ -n "${router:-}" ]; then
             for gateway in $router; do
-                ip route add default via "$gateway" dev "$interface" && break
+                ip route replace default via "$gateway" dev "$interface" && break
             done
         fi
         if [ -n "${dns:-}" ]; then

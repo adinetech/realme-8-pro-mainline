@@ -39,7 +39,7 @@ Bluetooth, charging/UPower, and Layer 8 8MP camera capture.
 | GPU | Working | Adreno 618 with Freedreno; `SECVID_TRUST_CNTL` quirk |
 | Desktop / input | Working | Sway, Waybar, on-screen keyboard, touch and hardware keys |
 | USB / Type-C | Working | RNDIS/SSH, dual-role 5 V Type-C sink, OTG host, HID and mass storage |
-| Bluetooth | Working (Layer 6 image) | `wcn399x`, `hci0`, `bluetoothd`; stable placeholder locally administered public BD_ADDR `02:00:00:00:00:01` |
+| Bluetooth | Working (BT-fix test image) | `wcn399x`, `hci0`, `bluetoothd`; stable placeholder locally administered public BD_ADDR `02:00:00:00:00:01`; `hci_qca` IBS-state fix restores reliable power/scan/connect after repeated controller power cycles |
 | Ultrawide camera | Working (Layer 8 image) | `HI846` at `0x0846` on PM8008/CCI0/CAMSS/CSIPHY1; 4-lane `288 MHz` `3264x2448` and `1632x1224` packed 10-bit RAW capture to `/dev/video0` verified |
 | Storage | Working | UFS and microSD |
 | Haptics / flash LED | Working | `pm6150_vib`, `pm6150l_flash` |
@@ -93,6 +93,37 @@ bytes least-significant first, so the DTS literal is
 `qca/crnv21.bin` NVM firmware remain in use; `bluetoothctl list`, `show`,
 `power on`, and `scan on` work immediately after boot without manually
 assigning a public address.
+
+`mainline/patches/0006-bluetooth-hci-qca-reset-ibs-state-on-power-off.patch`
+fixes a later WCN3990 failure mode where `hci_qca` leaves host-side IBS
+state and timers alive across controller power-off. The stale state caused
+`Frame reassembly failed (-84)` followed by `Opcode 0x0c03 failed: -110`,
+leaving BLE/BR-EDR unusable until a driver reload or reboot. The patch
+cancels IBS work/timers, flushes queued data, and restores both IBS state
+machines to asleep during `qca_power_shutdown()`. The test image
+`out/mainline-6.14.7-layer9-btfix.img` was built with this patch and the
+running Layer 9 kernel configuration; `hci0` powers on, BLE scans, and a
+Bluetooth LE connection resolves the peer GATT name. The golden images are
+unchanged.
+
+### Bluetooth tethering
+
+`tools/rmx3081-pan-up` connects a paired Bluetooth NAP (Network Access
+Point), such as Android Bluetooth tethering, and configures `bnep0` with
+DHCP. It uses `bt-network` from the Alpine `bluez-tools` package. Install
+that package, pair and trust the phone in `bluetoothctl`, then create a
+device-local `/usr/local/etc/rmx3081-pan.conf` containing only the peer
+address:
+
+```sh
+PAN_PEER=XX:XX:XX:XX:XX:XX
+```
+
+Run `/usr/local/bin/rmx3081-pan-up` to connect. The helper waits for
+`bnep0`, performs DHCP, and replaces the default route with the Bluetooth
+PAN gateway, so it works even while RNDIS remains connected. The DHCP
+helper uses `ip route replace` for the same reason. No Bluetooth peer
+address or Wi-Fi credential is required in the repository.
 
 ### Ultrawide camera capture
 

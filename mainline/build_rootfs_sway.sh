@@ -7,12 +7,12 @@ MNT=/tmp/rootfs
 rm -rf "$MNT"
 mkdir -p "$MNT/etc/apk" "$MNT/dev" "$MNT/proc" "$MNT/sys" "$MNT/run" "$MNT/tmp"
 cp /etc/apk/repositories "$MNT/etc/apk/repositories"
-cp -r /etc/apk/keys "$MNT/etc/apk/keys"
+cp -R /etc/apk/keys "$MNT/etc/apk/keys"
 
 apk --root "$MNT" --initdb --no-cache add \
   alpine-base bash coreutils iproute2 eudev seatd \
   sway foot wvkbd mesa-dri-gallium mesa-egl mesa-gles mesa-gbm \
-  libinput font-dejavu evtest htop
+  libinput font-dejavu evtest htop bluez bluez-tools
 
 # Prune what we do not need to fit in ~400MB
 rm -rf "$MNT"/usr/share/man "$MNT"/usr/share/doc "$MNT"/usr/share/info \
