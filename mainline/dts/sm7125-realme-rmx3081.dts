@@ -678,6 +678,11 @@
 	bluetooth: bluetooth {
 		compatible = "qcom,wcn3990-bt";
 
+		/* Placeholder locally administered public BD_ADDR 02:00:00:00:00:01.
+		 * The binding stores the address least-significant byte first.
+		 */
+		local-bd-address = [01 00 00 00 00 02];
+
 		vddio-supply = <&vreg_l10a_1p8>;
 		vddxo-supply = <&vreg_l1c_1p8>;
 		vddrf-supply = <&vreg_l2c_1p3>;
