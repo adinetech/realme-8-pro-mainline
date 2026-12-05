@@ -9,6 +9,17 @@ WORK_DIR="/work"
 cp "$WORK_DIR/mainline/dts/sm7125-realme-rmx3081.dts" "$LINUX_DIR/arch/arm64/boot/dts/qcom/sm7125-realme-rmx3081.dts"
 cp "$WORK_DIR/mainline/dts/abl_compat_stubs.dtsi" "$LINUX_DIR/arch/arm64/boot/dts/qcom/abl_compat_stubs.dtsi"
 
+# Apply local kernel patches idempotently. A reverse dry-run succeeds only
+# when the patch is already present.
+for p in "$WORK_DIR"/mainline/patches/*.patch; do
+	[ -f "$p" ] || continue
+	if patch -d "$LINUX_DIR" -p1 -R --dry-run < "$p" >/dev/null 2>&1; then
+		echo "patch already applied: $(basename "$p")"
+	else
+		patch -d "$LINUX_DIR" -p1 < "$p"
+	fi
+done
+
 # 2. Enable Layer 2 Wi-Fi (ath10k_snoc) + Bluetooth (hci_qca) + Firmware Loader
 cd "$LINUX_DIR"
 cat > "$OUT_DIR/layer2.fragment" << 'EOF'
@@ -110,6 +121,15 @@ cp "$PM6150_SRC/Makefile" "$PM6150_SRC/pm6150_chgr_minimal.c" "$PM6150_BUILD/"
 make -C "$LINUX_DIR" O="$OUT_DIR" ARCH=arm64 M="$PM6150_BUILD" modules
 cp "$PM6150_BUILD/pm6150_chgr_minimal.ko" "$WORK_DIR/mainline/images/modules/pm6150_chgr_minimal.ko"
 
+# Build the RMX3081 battery status shim used by UPower.
+STATUS_SRC="$WORK_DIR/mainline/modules/rmx3081_battery_status"
+STATUS_BUILD="/tmp/rmx3081_battery_status"
+rm -rf "$STATUS_BUILD"
+mkdir -p "$STATUS_BUILD"
+cp "$STATUS_SRC/Makefile" "$STATUS_SRC/rmx3081_battery_status.c" "$STATUS_BUILD/"
+make -C "$LINUX_DIR" O="$OUT_DIR" ARCH=arm64 M="$STATUS_BUILD" modules
+cp "$STATUS_BUILD/rmx3081_battery_status.ko" "$WORK_DIR/mainline/images/modules/rmx3081_battery_status.ko"
+
 cp "$OUT_DIR/arch/arm64/boot/Image.gz" "$WORK_DIR/mainline/images/Image.gz"
 python3 - << 'PY'
 from pathlib import Path
@@ -123,6 +143,7 @@ rm -rf "$INITRAMFS_DIR"
 mkdir -p "$INITRAMFS_DIR"/{bin,sbin,etc/dropbear,proc,sys,dev,mnt/pstore,mnt/modem,mnt/bt,root/.ssh,usr/bin,usr/sbin,var/log,var/run,lib/modules,lib/firmware/qcom/sm7125/realme/rmx3081}
 cp "$WORK_DIR/mainline/images/modules/rmtfs_mem.ko" "$INITRAMFS_DIR/lib/modules/rmtfs_mem.ko"
 cp "$WORK_DIR/mainline/images/modules/pm6150_chgr_minimal.ko" "$INITRAMFS_DIR/lib/modules/pm6150_chgr_minimal.ko"
+cp "$WORK_DIR/mainline/images/modules/rmx3081_battery_status.ko" "$INITRAMFS_DIR/lib/modules/rmx3081_battery_status.ko"
 
 cp /bin/busybox "$INITRAMFS_DIR/bin/busybox"
 for cmd in sh ash ls cat cp mv rm mkdir mount umount ip ifconfig route sleep dmesg ps kill grep sed awk chmod chown ln mknod switch_root udhcpc udhcpd telnetd insmod lsmod rmmod timeout losetup chroot df; do
@@ -184,6 +205,12 @@ mount -t pstore pstore /mnt/pstore 2>/dev/null || true
 if [ -f /lib/modules/pm6150_chgr_minimal.ko ]; then
   for _i in 1 2 3 4 5; do
     insmod /lib/modules/pm6150_chgr_minimal.ko enable_writes=1 reassert_period_ms=1000 term_capacity=100 >>/var/log/pm6150_chgr_insmod.log 2>&1 && break
+    sleep 1
+  done
+fi
+if [ -f /lib/modules/rmx3081_battery_status.ko ]; then
+  for _i in 1 2 3 4 5; do
+    insmod /lib/modules/rmx3081_battery_status.ko >>/var/log/rmx3081_battery_status_insmod.log 2>&1 && break
     sleep 1
   done
 fi
