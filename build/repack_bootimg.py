@@ -9,11 +9,12 @@ def align(sz: int, page: int = 4096) -> int:
     return ((sz + page - 1) // page) * page
 
 def main():
-    if len(sys.argv) != 4:
-        print(f"Usage: {sys.argv[0]} <stock_boot.img> <new_Image.gz> <out_test-boot.img>")
+    if len(sys.argv) not in (4, 5):
+        print(f"Usage: {sys.argv[0]} <stock_boot.img> <new_Image.gz> <out_test-boot.img> [new_initramfs.cpio.gz]")
         sys.exit(1)
 
-    stock_path, new_kernel_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+    stock_path, new_kernel_path, out_path = sys.argv[1:4]
+    new_initramfs_path = sys.argv[4] if len(sys.argv) == 5 else None
     with open(stock_path, "rb") as f:
         orig = f.read()
     with open(new_kernel_path, "rb") as f:
@@ -35,6 +36,9 @@ def main():
     d_off = rd_off + align(recovery_dtbo_size, page_size)
 
     ramdisk = orig[r_off : r_off + ramdisk_size]
+    if new_initramfs_path:
+        with open(new_initramfs_path, "rb") as f:
+            ramdisk = f.read()
     second = orig[s_off : s_off + second_size] if second_size else b""
     rec_dtbo = orig[rd_off : rd_off + recovery_dtbo_size] if recovery_dtbo_size else b""
     dtb = orig[d_off : d_off + dtb_size] if dtb_size else b""
@@ -93,7 +97,7 @@ def main():
             f.write(pad(dtb))
 
     print(f"Repacked {out_path}: total={os.path.getsize(out_path)} bytes")
-    print(f"  new kernel_size={len(new_kernel)} (was {kernel_size}), ramdisk={len(ramdisk)}, dtb={len(dtb)}")
+    print(f"  new kernel_size={len(new_kernel)} (was {kernel_size}), ramdisk={len(ramdisk)} (was {ramdisk_size}), dtb={len(dtb)}")
     print(f"  new cmdline: {full_cmd}")
 
 if __name__ == "__main__":

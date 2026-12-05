@@ -20,12 +20,15 @@ for p in "$WORK_DIR"/mainline/patches/*.patch; do
 	fi
 done
 
-# 2. Enable Layer 2 Wi-Fi (ath10k_snoc) + Bluetooth (hci_qca) + Firmware Loader
+# 2. Enable Layer 2 Wi-Fi + Bluetooth + Layer 9 USB networking/firmware
 cd "$LINUX_DIR"
 cat > "$OUT_DIR/layer2.fragment" << 'EOF'
 CONFIG_FW_LOADER=y
 CONFIG_CFG80211=y
 CONFIG_MAC80211=y
+# Layer 9: MediaTek MT7601U USB Wi-Fi and ASIX AX88179/AX88178A Ethernet
+CONFIG_MT7601U=y
+CONFIG_USB_NET_AX88179_178A=y
 CONFIG_POWER_SEQUENCING=y
 CONFIG_NVMEM=y
 CONFIG_REMOTEPROC=y
@@ -112,11 +115,12 @@ EOF
 ./scripts/kconfig/merge_config.sh -m -O "$OUT_DIR" "$OUT_DIR/.config" "$OUT_DIR/layer2.fragment"
 ./scripts/config --file "$OUT_DIR/.config" -e POWER_SEQUENCING -e QCOM_MDT_LOADER -e RPMSG_QCOM_SMD -e RPMSG_QCOM_GLINK_SMEM -e QCOM_RPROC_COMMON -e QCOM_Q6V5_COMMON -e QCOM_Q6V5_ADSP -e QCOM_Q6V5_MSS -e QCOM_Q6V5_PAS -e QRTR -e QRTR_SMD -e QRTR_TUN -e ATH10K -e ATH10K_SNOC -e SERIAL_DEV_BUS -e BT -e BT_HCIUART -e BT_HCIUART_QCA -e DRM_PANEL_SAMSUNG_AMS643XY01 -e TOUCHSCREEN_GOODIX -e TOUCHSCREEN_EDT_FT5X06 -e FONT_TER16x32 -e BATTERY_QCOM_QG -e QCOM_SPMI_ADC5 -e QCOM_SPMI_ADC_TM5 -e NVMEM_SPMI_SDAM -e RTC_DRV_PM8XXX -e QCOM_APR -e SND_SOC_QCOM -e SND_SOC_QCOM_COMMON -e SND_SOC_QCOM_SDW -e SND_SOC_QDSP6 -e SND_SOC_QDSP6_COMMON -e SND_SOC_QDSP6_CORE -e SND_SOC_QDSP6_AFE -e SND_SOC_QDSP6_AFE_DAI -e SND_SOC_QDSP6_AFE_CLOCKS -e SND_SOC_QDSP6_ADM -e SND_SOC_QDSP6_ROUTING -e SND_SOC_QDSP6_ASM -e SND_SOC_QDSP6_ASM_DAI -e SND_SOC_SM8250 -e SND_SOC_LPASS_MACRO_COMMON -e SND_SOC_LPASS_RX_MACRO -e SND_SOC_LPASS_TX_MACRO -e SND_SOC_LPASS_VA_MACRO -e SND_SOC_WCD937X -e SND_SOC_WCD937X_SDW -e SOUNDWIRE -e SOUNDWIRE_QCOM -e REGMAP_SOUNDWIRE -e INPUT_PM8XXX_VIBRATOR -e BT_BNEP -e BRIDGE -e QCOM_SPMI_TEMP_ALARM -e USB_HID -e HID_GENERIC -m QCOM_RMTFS_MEM
 ./scripts/config --file "$OUT_DIR/.config" \
+	-e MT7601U -e USB_NET_AX88179_178A \
 	-e MFD_QCOM_PM8008 -e REGULATOR_QCOM_PM8008 \
 	-e I2C_QCOM_CCI -e MEDIA_SUPPORT -e VIDEO_DEV -e V4L2_FWNODE \
 	-e VIDEO_QCOM_CAMSS -e VIDEO_HI846
 make O="$OUT_DIR" ARCH=arm64 olddefconfig
-grep -E "^CONFIG_ATH10K_SNOC=|^CONFIG_BT_HCIUART=|^CONFIG_QRTR_SMD=|^CONFIG_QCOM_RMTFS_MEM=" "$OUT_DIR/.config"
+grep -E "^CONFIG_(ATH10K_SNOC|BT_HCIUART|QRTR_SMD|QCOM_RMTFS_MEM|CFG80211|MAC80211|MT7601U|USB_NET_AX88179_178A|FW_LOADER)=" "$OUT_DIR/.config"
 
 # 3. Compile DTB with -@ (and pack 15 slots) + incremental Image.gz + rmtfs_mem.ko
 make -j"$(nproc)" O="$OUT_DIR" ARCH=arm64 DTC_FLAGS="-@" qcom/sm7125-realme-rmx3081.dtb
@@ -150,7 +154,7 @@ dtb = Path("/src/out_mainline/arch/arm64/boot/dts/qcom/sm7125-realme-rmx3081.dtb
 Path("/work/mainline/images/sm7125-realme-rmx3081-15slots.dtb").write_bytes(dtb * 15)
 PY
 
-# 4. Build initramfs with Dropbear + wpa_supplicant + iw + rfkill + WCN3990 firmware
+# 4. Build initramfs with Dropbear + wpa_supplicant + iw + Wi-Fi firmware
 INITRAMFS_DIR="/tmp/initramfs"
 rm -rf "$INITRAMFS_DIR"
 mkdir -p "$INITRAMFS_DIR"/{bin,sbin,etc/dropbear,proc,sys,dev,mnt/pstore,mnt/modem,mnt/bt,root/.ssh,usr/bin,usr/sbin,var/log,var/run,lib/modules,lib/firmware/qcom/sm7125/realme/rmx3081}
@@ -179,6 +183,15 @@ copy_bin_libs /usr/bin/dropbearkey /usr/bin/dropbearkey
 copy_bin_libs /sbin/wpa_supplicant /sbin/wpa_supplicant
 copy_bin_libs /sbin/iw /sbin/iw
 copy_bin_libs /usr/sbin/rfkill /usr/sbin/rfkill
+# Early firmware fallback: the persistent rootfs copies supersede this file.
+if [ -f "$WORK_DIR/mainline/firmware/linux-firmware/mt7601u.bin" ]; then
+	cp "$WORK_DIR/mainline/firmware/linux-firmware/mt7601u.bin" "$INITRAMFS_DIR/lib/firmware/mt7601u.bin"
+else
+	curl --connect-timeout 5 --max-time 30 --fail --location \
+		"https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7601u.bin" \
+		-o "$INITRAMFS_DIR/lib/firmware/mt7601u.bin"
+fi
+echo '4511b1d840e22aea2bf5fdca419c91c0d94cbfb291b9ac4f8be6d9100d1a7046  /tmp/initramfs/lib/firmware/mt7601u.bin' | sha256sum -c -
 for qbin in /usr/bin/qrtr-ns /usr/bin/qrtr-lookup /usr/bin/rmtfs /usr/sbin/rmtfs /usr/bin/tqftpserv /usr/sbin/tqftpserv /usr/bin/pd-mapper /usr/sbin/pd-mapper; do
   [ -x "$qbin" ] && copy_bin_libs "$qbin" "$qbin"
 done

@@ -1,7 +1,14 @@
 #!/bin/sh
 # Run from the persistent rootfs chroot during boot. The SSH control shell
 # lives in the initramfs, so expose the persistent /usr/local there.
-[ -d /usr/local/camtools ] && [ -x /usr/local/bin/rmx3081-cam-snap ] || exit 0
+[ -d /usr/local/camtools ] || [ -d /usr/local/wifitools ] || exit 0
 mkdir -p /proc/1/root/usr/local 2>/dev/null || exit 0
 mount --bind /usr/local /proc/1/root/usr/local 2>/dev/null || true
+# Keep the MT7601U firmware reachable in the initramfs namespace as well as
+# in the persistent rootfs. Never replace a different, locally supplied file.
+if [ -f /usr/local/firmware/mt7601u.bin ] && [ -d /proc/1/root/lib/firmware ]; then
+    if [ ! -e /proc/1/root/lib/firmware/mt7601u.bin ]; then
+        ln -s /usr/local/firmware/mt7601u.bin /proc/1/root/lib/firmware/mt7601u.bin 2>/dev/null || true
+    fi
+fi
 exit 0

@@ -22,12 +22,15 @@ The previous golden images are
 `de52c94d2e1e062f1a4a1d9886582849d6d1913d982ad01d3edbfd7f2919a606`), and
 the probe-only `backups/mainline-6.14.7-layer7-cam-hi846.img` (SHA-256
 `5cd1b94d95160b14b4b5d28b8ebfcbfccdfb5c6d7960045e52f3feb49f472279`).
-All five earlier golden images must remain untouched. The current golden image
-is `backups/mainline-6.14.7-layer7b-cam-hi846-capture.img` (SHA-256
-`76dbc8a75cbde7c618e1f728eabf04845e0b63fa35e474731a863f9a54934877`),
-which captures real `1632x1224` packed 10-bit RAW frames from the HI846
-ultrawide sensor while preserving Layer 6 Bluetooth, charging and UPower
-support.
+The Layer 7B capture image is `backups/mainline-6.14.7-layer7b-cam-hi846-capture.img`
+(SHA-256 `76dbc8a75cbde7c618e1f728eabf04845e0b63fa35e474731a863f9a54934877`),
+and the Layer 8 8MP image is `backups/mainline-6.14.7-layer8-cam-hi846-8mp.img`
+(SHA-256 `8e18f568852059a66aebf15f76b3a692282116121cf776fdce56fe5fa73d8347`).
+All seven earlier golden images must remain untouched. The current golden image
+is `backups/mainline-6.14.7-layer9-wifi-mt7601u.img` (SHA-256
+`9ea0f1cba218a40697e3ac7591b2e46b516fac5e2db4461400d987f2763a783e`),
+which adds MT7601U USB Wi-Fi kernel/userspace support while preserving Layer 6
+Bluetooth, charging/UPower, and Layer 8 8MP camera capture.
 
 | Subsystem | Status | Notes |
 | :--- | :--- | :--- |
@@ -43,7 +46,9 @@ support.
 | RGB status LED | Working | PM6150L `rgb:status` on LPG channels 1/2/3 |
 | Thermals / RTC | Working | `qcom-tsens`, PMIC thermal zones, PM6150L ADC battery thermistor, `/dev/rtc0` |
 | Battery / charging | Working (Layer 5 image) | `qcom_qg` telemetry plus `rmx3081_battery` UPower status; SMB5 charging auto-starts from the initramfs at 1.8 A ICL / 2 A FCC with software JEITA |
-| Wi-Fi | Blocked | `ath10k_snoc` binds, but the `QCOM_SCM_MP_ASSIGN` path hangs in QHEE |
+| USB Wi-Fi | Driver ready (Layer 9 image) | MT7601U `148f:7601` support, firmware, `wpa_supplicant`, `iw`, and DHCP helper verified; physical adapter association pending |
+| USB Ethernet | Driver ready (Layer 9 image) | ASIX AX88179/AX88178A built in; physical adapter link test pending |
+| Wi-Fi (internal WCN3990) | Blocked | `ath10k_snoc` binds, but the `QCOM_SCM_MP_ASSIGN` path hangs in QHEE |
 | Audio | Blocked | ADSP/GPU-zap authentication returns `0xffcfffbb` (`-22`) |
 | Cellular | Partial | Modem remoteproc boots; EFS/data setup is blocked by secure-memory assignment |
 | Other cameras / IIO sensors | Not started | The other camera sensors are not wired or enabled |
@@ -153,6 +158,51 @@ RAW/PNG min, max, mean and non-zero dynamic range:
 ```sh
 python3 tools/hi846_raw2png.py /tmp/rmx3081_hi846.raw /tmp/rmx3081_hi846.png
 ```
+
+### MT7601U USB Wi-Fi
+
+Layer 9 builds the upstream MT7601U driver (including USB ID `148f:7601`) and
+ASIX AX88179/AX88178A Ethernet into the kernel. After a real reboot, `usbcore`
+registered both drivers and the expected `mt7601u.bin` firmware was available
+in the initramfs. No USB adapter was attached during this test, so association
+and DHCP remain to be tested on a USB-host connection. This does not change the
+internal WCN3990/QHEE blocker.
+
+The active microSD and UFS fallback rootfs copies both contain the official
+45,412-byte `linux-firmware` MT7601U blob at `/usr/local/firmware/mt7601u.bin`,
+with `/lib/firmware/mt7601u.bin` linking to it. The boot hook exposes the same
+firmware and `/usr/local` tools to the initramfs. A matching early-firmware
+copy is also packed into the Layer 9 initramfs.
+
+Persistent `wpa_supplicant` 2.10, `iw` 6.7, and static BusyBox `udhcpc` are
+installed in `/usr/local/bin`, with binaries/libraries in
+`/usr/local/wifitools`. Shared glibc components use the existing `camtools`
+runtime. The 348 MiB fallback ext4 image was expanded to 372 MiB within its
+existing cache partition to make room for the runtime, checked with `e2fsck`,
+and then remounted read-only.
+
+Create `/usr/local/etc/wpa_supplicant.conf` locally with mode `0600` and your
+own network settings, then connect the adapter through USB host and run:
+
+```sh
+/usr/local/bin/rmx3081-wifi-up
+```
+
+The helper checks the firmware, configuration, and interface before starting
+`wpa_supplicant`, then performs bounded DHCP using
+`/usr/local/etc/udhcpc.script`. `RMX3081_WLAN`, `RMX3081_WPA_CONF`, and
+`RMX3081_WIFI_RUNDIR` override its defaults. No network credentials are stored
+in this repository. `tools/build-wifi-runtime.sh` creates the runtime overlay;
+`tools/install-wifi-rootfs.sh` installs it idempotently into a mounted active
+or fallback rootfs, verifies firmware integrity, checks available space, and
+preserves existing local configuration.
+
+Layer 9 passed the Layer 6/7B/8 regression checks: charging and positive UPower
+rate, powered Bluetooth at `02:00:00:00:00:01`, `rgb:status`, and an exact
+9,987,840-byte `3264x2448` HI846 capture. The signed 64 MiB image was compared
+byte for byte with `/dev/disk/by-partlabel/boot` after flashing. With this
+minimal initramfs, use `sync; reboot -f`; plain BusyBox `reboot` does not
+restart the PID 1 control shell.
 
 ### Recent findings
 

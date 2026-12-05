@@ -1,0 +1,51 @@
+#!/bin/sh
+RESOLV=${RMX3081_RESOLV:-/etc/resolv.conf}
+[ -n "${interface:-}" ] || exit 1
+
+# BusyBox supplies a dotted IPv4 netmask; ip(8) requires a CIDR prefix.
+netmask_to_prefix() {
+    OLD_IFS=$IFS
+    IFS=.
+    # shellcheck disable=SC2086 # Intentional netmask splitting.
+    set -- $1
+    IFS=$OLD_IFS
+    [ "$#" -eq 4 ] || return 1
+    PREFIX=0
+    for OCTET in "$@"; do
+        case "$OCTET" in
+            255) WIDTH=8 ;; 254) WIDTH=7 ;; 252) WIDTH=6 ;; 248) WIDTH=5 ;;
+            240) WIDTH=4 ;; 224) WIDTH=3 ;; 192) WIDTH=2 ;; 128) WIDTH=1 ;;
+            0) WIDTH=0 ;; *) return 1 ;;
+        esac
+        PREFIX=$((PREFIX + WIDTH))
+    done
+    echo "$PREFIX"
+}
+
+case "${1:-}" in
+    deconfig)
+        ip addr flush dev "$interface"
+        ip link set "$interface" up
+        ;;
+    renew|bound)
+        ip addr flush dev "$interface"
+        if [ -n "${ip:-}" ]; then
+            PREFIX=$(netmask_to_prefix "${subnet:-255.255.255.255}") || exit 1
+            ip addr add "$ip/$PREFIX" dev "$interface"
+        fi
+        while ip route del default dev "$interface" 2>/dev/null; do :; done
+        if [ -n "${router:-}" ]; then
+            for gateway in $router; do
+                ip route add default via "$gateway" dev "$interface" && break
+            done
+        fi
+        if [ -n "${dns:-}" ]; then
+            {
+                [ -z "${domain:-}" ] || echo "domain $domain"
+                for server in $dns; do echo "nameserver $server"; done
+            } > "$RESOLV.new"
+            mv "$RESOLV.new" "$RESOLV"
+        fi
+        ;;
+esac
+exit 0
