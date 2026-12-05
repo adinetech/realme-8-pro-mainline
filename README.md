@@ -17,15 +17,16 @@ The previous golden images are
 `backups/mainline-6.14.7-layer4-charger.img` (SHA-256
 `e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`),
 `backups/mainline-6.14.7-layer5-upower.img` (SHA-256
-`7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`), and
+`7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`),
 `backups/mainline-6.14.7-layer6-bt.img` (SHA-256
-`de52c94d2e1e062f1a4a1d9886582849d6d1913d982ad01d3edbfd7f2919a606`).
-The `#64`, Layer 4, Layer 5 and Layer 6 images must remain untouched. The
-current golden image is `backups/mainline-6.14.7-layer7-cam-hi846.img`
-(SHA-256
-`5cd1b94d95160b14b4b5d28b8ebfcbfccdfb5c6d7960045e52f3feb49f472279`),
-which brings up PM8008 camera power, CCI0, CAMSS/CSIPHY1 and the HI846
-ultrawide sensor while preserving the Layer 6 Bluetooth, charging and UPower
+`de52c94d2e1e062f1a4a1d9886582849d6d1913d982ad01d3edbfd7f2919a606`), and
+the probe-only `backups/mainline-6.14.7-layer7-cam-hi846.img` (SHA-256
+`5cd1b94d95160b14b4b5d28b8ebfcbfccdfb5c6d7960045e52f3feb49f472279`).
+All five earlier golden images must remain untouched. The current golden image
+is `backups/mainline-6.14.7-layer7b-cam-hi846-capture.img` (SHA-256
+`76dbc8a75cbde7c618e1f728eabf04845e0b63fa35e474731a863f9a54934877`),
+which captures real `1632x1224` packed 10-bit RAW frames from the HI846
+ultrawide sensor while preserving Layer 6 Bluetooth, charging and UPower
 support.
 
 | Subsystem | Status | Notes |
@@ -36,7 +37,7 @@ support.
 | Desktop / input | Working | Sway, Waybar, on-screen keyboard, touch and hardware keys |
 | USB / Type-C | Working | RNDIS/SSH, dual-role 5 V Type-C sink, OTG host, HID and mass storage |
 | Bluetooth | Working (Layer 6 image) | `wcn399x`, `hci0`, `bluetoothd`; stable placeholder locally administered public BD_ADDR `02:00:00:00:00:01` |
-| Ultrawide camera | Probe working (Layer 7 image) | `HI846` at `0x0846` on CCI0/CAMSS/CSIPHY1; `media-ctl` topology active, CSI-2 frame DMA capture next |
+| Ultrawide camera | Working (Layer 7B image) | `HI846` at `0x0846` on PM8008/CCI0/CAMSS/CSIPHY1; real `1632x1224` packed 10-bit RAW capture to `/dev/video0` verified |
 | Storage | Working | UFS and microSD |
 | Haptics / flash LED | Working | `pm6150_vib`, `pm6150l_flash` |
 | RGB status LED | Working | PM6150L `rgb:status` on LPG channels 1/2/3 |
@@ -88,26 +89,34 @@ bytes least-significant first, so the DTS literal is
 `power on`, and `scan on` work immediately after boot without manually
 assigning a public address.
 
-### Ultrawide camera bring-up
+### Ultrawide camera capture
 
-Layer 7 enables the PM8008 camera regulators, CCI0 master 1, CAMSS/CSIPHY1 and
-the Hynix HI846 8 MP ultrawide sensor at 7-bit address `0x22`. The sensor uses
-MCLK4 at 24 MHz and the zero-based four-lane CSI-2 mapping
-`data-lanes = <0 1 2 3>`. The PM8008 driver runs in regulator-only mode
-because its interrupt output is not connected on this board.
+Layer 7B builds on the PM8008/CCI0/CAMSS/CSIPHY1 bring-up and fixes the HI846
+stream-on failure. The sensor still uses MCLK4 at 24 MHz and the zero-based
+four-lane mapping `data-lanes = <0 1 2 3>`; no lane or supply change was needed
+for capture.
 
-The clean Layer 7 image probes `hi846 13-0022` with chip ID `0x0846` and
-`using 4 mipi lanes`. `media-ctl` exposes the active pipeline
-`HI846 -> CSIPHY1 -> CSID0 -> VFE0 RDI0 -> /dev/video0`. Sensor, CSID and VFE
-formats can be configured through V4L2. CSI-2 frame DMA capture is the next
-step: the raw stream still times out with an empty capture file, so no camera
-frame is claimed as verified yet.
+The failure was a return-value bug in `hi846_set_ctrl()`. A successful
+`pm_runtime_get_if_in_use()` returns `1`, which remained in the error variable
+after a successful VBLANK/exposure write. `__v4l2_ctrl_handler_setup()` treated
+that value as an error and aborted stream-on, causing the driver to power the
+sensor back down. `mainline/patches/0004-media-i2c-hi846-clear-positive-pm-success.patch`
+clears a positive runtime-PM success value in `hi846_write_reg_16()` while
+preserving real errors.
 
-Layer 7 keeps the Layer 6 Bluetooth address and firmware setup. Across a real
-reboot, `hci0` powers on and starts discovery, both charger/status modules
-auto-load, `rmx3081_battery` reports `Charging` with a positive battery
-current, UPower reports charging, `rgb:status` is present, and the Type-C
-source is online at 5 V.
+With the fix, the HI846 probes as `0x0846`, the CSID0 test generator's
+`CSID0 -> VFE0 RDI0` DMA path passes, and the real
+`HI846 -> CSIPHY1 -> CSID0 -> VFE0 RDI0 -> /dev/video0` pipeline captures a
+non-empty `1632x1224` packed 10-bit RAW frame (`/tmp/frame.raw`, 2,506,752
+bytes) after reboot. CSIPHY1's IRQ counter remains zero because mainline masks
+CSIPHY interrupts; VFE/CSID IRQs and frame DMA are the useful completion
+signals.
+
+Layer 7B preserves all Layer 6 features. After the capture reboot, `hci0`
+powers on and starts discovery at `02:00:00:00:00:01`, both charger/status
+modules auto-load, `rmx3081_battery` settles at `Charging` with about
+`+289 mA`, UPower reports `state: charging` with about `1.29 W`, `rgb:status`
+is present, and the Type-C source is online at 5 V.
 
 ### Recent findings
 
