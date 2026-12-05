@@ -13,10 +13,11 @@ Mainline Linux `6.14.7-sm7125+` bring-up on **Realme 8 Pro** (`RMX3081`, Snapdra
 | **Hardware Keys** | Working | Power (`pm8941_pwrkey` OLED toggle), Vol Up (`pm8941_resin`), Vol Down (`gpio-keys` `gpio117`) |
 | **microSD & Rootfs** | Working | `sdhc_2` UHS-I SDR104 (`/dev/mmcblk2p1` `28.9G` ext4 rootfs, fallback to `/dev/sda6` loop image) |
 | **Haptics & Flash LED** | Working | `pm6150_vib` (`pm8xxx_vib_ffmemless`), `pm6150l_flash` (`white:flash`, `white:flash_1`) |
-| **Thermals & RTC** | Working | `qcom-tsens` (`thermal_zone0..24`), `pm6150l-thermal`, `pm6150-thermal`, `/dev/rtc0` |
-| **USB (`dwc3` + `pm6150_typec`)** | Working | USB RNDIS (`172.16.42.1`) SSH, `pm6150_typec` + `pm6150_vbus`, OTG Host/HID/Storage (`=y`) |
+| **PM6150L RGB status LED** | Working (test image) | `rgb:status` on LPG channels 1/2/3 (`CONFIG_LEDS_QCOM_LPG=y`, `CONFIG_LEDS_CLASS_MULTICOLOR=y`, `CONFIG_QCOM_PBS=y`, `CONFIG_PWM=y`) |
+| **Thermals & RTC** | Working | `qcom-tsens` (`thermal_zone0..24`), `pm6150l-thermal`, `pm6150-thermal`, battery `batt_therm` on PM6150L `ADC5_GPIO4_100K_PU` (`0x55`), `/dev/rtc0` |
+| **USB (`dwc3` + `pm6150_typec`)** | Working | USB RNDIS SSH, `pm6150_typec` + `pm6150_vbus`, OTG Host/HID/Storage (`=y`); dual-role 5 V Type-C sink in test image |
 | **Bluetooth** | Working | `wcn399x` (`hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y`) |
-| **Battery** | Partial | `qcom_qg` fuel gauge works; `PM6150` uses SMB5 (no mainline `6.14.7` charger driver) |
+| **Battery** | Working (test module) | `qcom_qg` + sane `batt_therm` (~34 °C); out-of-tree `pm6150_chgr_minimal` v0.4 verified at `icl_ma=500 fcc_ma=500` in `FULLON_CHARGE` (not yet upstreamed) |
 | **Wi-Fi (`WCN3990`)** | Blocked | `ath10k_snoc` binds, `rmtfs_mem` `SMC 0x42000c16` (`HLOS+MSS_MSA`) deadlocks `QHEE` (`EL2`) |
 | **Audio (`ADSP` / `LPASS`)** | Blocked | QDSP6/SoundWire/`wcd937x` wired, `adsp.mdt` (`pas_id=1`) rejected by `TZ` (`0xffcfffbb` / `-22`) |
 
@@ -48,3 +49,24 @@ Based on `sm7125-mainline/linux` (`linux-6.14.7`, commit `d7ab6144b`):
 docker run --rm -v "$PWD:/work" -v rmx3081_mainline_src:/src -w /work rmx3081-mainline-builder bash /work/mainline/build_layer2.sh
 python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --partition_name boot --partition_size 67108864 --key build/testkey_rsa2048.pem --algorithm SHA256_RSA2048
 ```
+
+## 5. Verified Type-C / RGB / Charger Checkpoints (`2026-12-05`)
+
+> `out/` and `backups/` are Git-ignored local artifacts. The images below document verified milestones; they are not committed. The known-good `#64` baseline is `backups/mainline-6.14.7-layer3-usbhid.img` (SHA-256 `6b0c3eaf7e5ed8033505e2bbd28b8cf3942e99e86ec766ae8e4e74f04df33eaa`) and must remain untouched.
+
+| Step | Local artifact | SHA-256 | Verified result |
+| :--- | :--- | :--- | :--- |
+| **1 — 5 V dual-role Type-C sink** | `out/mainline-6.14.7-test-typec-sink.img` | `744d563ad13e…` | `power-role = "dual"`, `try-power-role = "sink"`, 5 V sink PDO; USB RNDIS and 5 V VBUS active |
+| **2 — PM6150L RGB status LED** | `out/mainline-6.14.7-test-typec-rgbled.img` | `90eb10ec673c…` | `rgb:status` on LPG channels 1/2/3 with `CONFIG_LEDS_QCOM_LPG=y`, `CONFIG_LEDS_CLASS_MULTICOLOR=y`, `CONFIG_QCOM_PBS=y`, `CONFIG_PWM=y` |
+| **3 Phase A/B/C — battery therm + charger** | `out/mainline-6.14.7-test-typec-rgbled-temp.img` | `8219ebd8b538…` | `batt_therm` fixed to PM6150L `ADC5_GPIO4_100K_PU` (`0x55`) + `gpio10` `bias-high-impedance` (~34.1 °C); `pm6150_chgr_minimal.ko` v0.4 (`f337305ff92b…`) verified charging at `icl_ma=500 fcc_ma=500` (`FULLON_CHARGE`) |
+
+### Charger live checkpoint
+
+Read-only checks on the live `6.14.7-sm7125+` system confirmed:
+
+* Module parameters: `enable_writes=Y`, `icl_ma=500`, `fcc_ma=500`, `reassert_period_ms=1000`, `term_capacity=100`.
+* Hardware registers: `USBIN_CURRENT_LIM (0x1370) = 0x0a`, `FAST_CHRG_CUR_CFG (0x1061) = 0x0a`, `APSD_RESULT (0x1308) = 0x04` (CDP), `USBIN_ICL_OPTIONS (0x1366) = 0x01`, `BAT_CHG_STATUS_1 (0x1006) = 0x03` (`FULLON_CHARGE`).
+* `qcom_qg`: `34.2 °C`, `3.781018 V`, `-188.903 mA` (charging), `capacity = 36%`, with no charger faults in `dmesg`.
+* A 180-second, 13-sample supervised run at `500/500 mA` kept every monitored SMB5 register stable, with no OV/UV, USBIN suspend, JEITA derating, or drift re-apply events.
+
+Both hardware limits equal the configured 500 mA cap (`0x0a` at 50 mA/LSB), so no driver-side throttle is active. The APSD result identifies a CDP source; the lower cell current reflects source/system-load/charge-loop conditions rather than a reduced ICL/FCC.
