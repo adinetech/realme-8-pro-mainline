@@ -17,7 +17,7 @@ Mainline Linux `6.14.7-sm7125+` bring-up on **Realme 8 Pro** (`RMX3081`, Snapdra
 | **Thermals & RTC** | Working | `qcom-tsens` (`thermal_zone0..24`), `pm6150l-thermal`, `pm6150-thermal`, battery `batt_therm` on PM6150L `ADC5_GPIO4_100K_PU` (`0x55`), `/dev/rtc0` |
 | **USB (`dwc3` + `pm6150_typec`)** | Working | USB RNDIS SSH, `pm6150_typec` + `pm6150_vbus`, OTG Host/HID/Storage (`=y`); dual-role 5 V Type-C sink in test image |
 | **Bluetooth** | Working | `wcn399x` (`hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y`) |
-| **Battery** | Working (test module) | `qcom_qg` + sane `batt_therm` (~34 °C); out-of-tree `pm6150_chgr_minimal` v0.4 verified at `icl_ma=500 fcc_ma=500` in `FULLON_CHARGE` (not yet upstreamed) |
+| **Battery** | Working (test module) | `qcom_qg` + sane `batt_therm` (~34 °C); out-of-tree `pm6150_chgr_minimal` v0.4 from `asidko/pm6150-charger-mainline` verified at default `1800/2000 mA` in `FULLON_CHARGE` |
 | **Wi-Fi (`WCN3990`)** | Blocked | `ath10k_snoc` binds, `rmtfs_mem` `SMC 0x42000c16` (`HLOS+MSS_MSA`) deadlocks `QHEE` (`EL2`) |
 | **Audio (`ADSP` / `LPASS`)** | Blocked | QDSP6/SoundWire/`wcd937x` wired, `adsp.mdt` (`pas_id=1`) rejected by `TZ` (`0xffcfffbb` / `-22`) |
 
@@ -58,15 +58,15 @@ python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --
 | :--- | :--- | :--- | :--- |
 | **1 — 5 V dual-role Type-C sink** | `out/mainline-6.14.7-test-typec-sink.img` | `744d563ad13e…` | `power-role = "dual"`, `try-power-role = "sink"`, 5 V sink PDO; USB RNDIS and 5 V VBUS active |
 | **2 — PM6150L RGB status LED** | `out/mainline-6.14.7-test-typec-rgbled.img` | `90eb10ec673c…` | `rgb:status` on LPG channels 1/2/3 with `CONFIG_LEDS_QCOM_LPG=y`, `CONFIG_LEDS_CLASS_MULTICOLOR=y`, `CONFIG_QCOM_PBS=y`, `CONFIG_PWM=y` |
-| **3 Phase A/B/C — battery therm + charger** | `out/mainline-6.14.7-test-typec-rgbled-temp.img` | `8219ebd8b538…` | `batt_therm` fixed to PM6150L `ADC5_GPIO4_100K_PU` (`0x55`) + `gpio10` `bias-high-impedance` (~34.1 °C); `pm6150_chgr_minimal.ko` v0.4 (`f337305ff92b…`) verified charging at `icl_ma=500 fcc_ma=500` (`FULLON_CHARGE`) |
+| **3 Phase A/B/C — battery therm + charger** | `out/mainline-6.14.7-test-typec-rgbled-temp.img` | `8219ebd8b538…` | `batt_therm` fixed to PM6150L `ADC5_GPIO4_100K_PU` (`0x55`) + `gpio10` `bias-high-impedance` (~34.1 °C); `pm6150_chgr_minimal.ko` v0.4 (`f337305ff92b…`) verified charging at both `500/500 mA` and the driver defaults (`FULLON_CHARGE`) |
+
+The charger driver is an out-of-tree module from [asidko/pm6150-charger-mainline](https://github.com/asidko/pm6150-charger-mainline) (GPL-2.0). This repository carries only the board DTS/build integration and verification results; it does not vendor the driver.
 
 ### Charger live checkpoint
 
 Read-only checks on the live `6.14.7-sm7125+` system confirmed:
 
-* Module parameters: `enable_writes=Y`, `icl_ma=500`, `fcc_ma=500`, `reassert_period_ms=1000`, `term_capacity=100`.
-* Hardware registers: `USBIN_CURRENT_LIM (0x1370) = 0x0a`, `FAST_CHRG_CUR_CFG (0x1061) = 0x0a`, `APSD_RESULT (0x1308) = 0x04` (CDP), `USBIN_ICL_OPTIONS (0x1366) = 0x01`, `BAT_CHG_STATUS_1 (0x1006) = 0x03` (`FULLON_CHARGE`).
-* `qcom_qg`: `34.2 °C`, `3.781018 V`, `-188.903 mA` (charging), `capacity = 36%`, with no charger faults in `dmesg`.
-* A 180-second, 13-sample supervised run at `500/500 mA` kept every monitored SMB5 register stable, with no OV/UV, USBIN suspend, JEITA derating, or drift re-apply events.
-
-Both hardware limits equal the configured 500 mA cap (`0x0a` at 50 mA/LSB), so no driver-side throttle is active. The APSD result identifies a CDP source; the lower cell current reflects source/system-load/charge-loop conditions rather than a reduced ICL/FCC.
+* **Capped validation:** `icl_ma=500`, `fcc_ma=500`, `reassert_period_ms=1000`, `term_capacity=100`; hardware `USBIN_CURRENT_LIM (0x1370) = 0x0a`, `FAST_CHRG_CUR_CFG (0x1061) = 0x0a`, `BAT_CHG_STATUS_1 (0x1006) = 0x03` (`FULLON_CHARGE`). A 180-second, 13-sample run stayed at 34.0–34.1 °C with stable registers and no OV/UV, USBIN suspend, JEITA derating, or drift re-apply events.
+* **Default-limit validation:** `enable_writes=1`, `reassert_period_ms=1000`, `term_capacity=100`, leaving `icl_ma=1800` and `fcc_ma=2000` at their built-in defaults. Hardware followed with `USBIN_CURRENT_LIM = 0x24`, `FAST_CHRG_CUR_CFG = 0x28`, `APSD_RESULT (0x1308) = 0x04` (CDP), `USBIN_ICL_OPTIONS (0x1366) = 0x01`, and `USBIN_INT_RT_STS (0x1310) = 0x10` (USB present, OV/UV clear).
+* A 90.6-second, 19-sample default-limit run stayed at **34.4–34.6 °C**, battery voltage rose **3.899163 → 3.917848 V**, and cell current stayed **−734 to −764 mA** (charging). Every monitored SMB5 register was stable and `dmesg` produced no driver output or faults. The `qcom_qg` capacity estimate stepped 36 → 42%; voltage and current are the meaningful instantaneous evidence, not a literal 6% charge in 90 seconds.
+* `BAT_CHG_STATUS_1` remained `0x03` (`FULLON_CHARGE`) throughout both runs. The APSD result identifies a CDP source; the cell current reflects source/system-load/charge-loop conditions rather than a driver-reduced ICL/FCC.
