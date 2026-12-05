@@ -17,7 +17,7 @@ Mainline Linux `6.14.7-sm7125+` bring-up on **Realme 8 Pro** (`RMX3081`, Snapdra
 | **Thermals & RTC** | Working | `qcom-tsens` (`thermal_zone0..24`), `pm6150l-thermal`, `pm6150-thermal`, battery `batt_therm` on PM6150L `ADC5_GPIO4_100K_PU` (`0x55`), `/dev/rtc0` |
 | **USB (`dwc3` + `pm6150_typec`)** | Working | USB RNDIS SSH, `pm6150_typec` + `pm6150_vbus`, OTG Host/HID/Storage (`=y`); dual-role 5 V Type-C sink in test image |
 | **Bluetooth** | Working | `wcn399x` (`hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y`) |
-| **Battery** | Working (Layer 4 image) | `qcom_qg` + sane `batt_therm`; `pm6150_chgr_minimal` v0.4 from `asidko/pm6150-charger-mainline` is built into the initramfs and auto-loads at boot with default `1800/2000 mA` limits (`FULLON_CHARGE`) |
+| **Battery** | Working (Layer 5 image) | `qcom_qg` + sane `batt_therm`; `pm6150_chgr_minimal` auto-loads at boot, and `rmx3081_battery_status` gives UPower accurate `rmx3081_battery` status from Type-C online + current (`1800/2000 mA`, `FULLON_CHARGE`) |
 | **Wi-Fi (`WCN3990`)** | Blocked | `ath10k_snoc` binds, `rmtfs_mem` `SMC 0x42000c16` (`HLOS+MSS_MSA`) deadlocks `QHEE` (`EL2`) |
 | **Audio (`ADSP` / `LPASS`)** | Blocked | QDSP6/SoundWire/`wcd937x` wired, `adsp.mdt` (`pas_id=1`) rejected by `TZ` (`0xffcfffbb` / `-22`) |
 
@@ -52,7 +52,7 @@ python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --
 
 ## 5. Verified Type-C / RGB / Charger Checkpoints (`2026-12-05`)
 
-> `out/` and `backups/` are Git-ignored local artifacts. The images below document verified milestones; they are not committed. The known-good `#64` baseline is `backups/mainline-6.14.7-layer3-usbhid.img` (SHA-256 `6b0c3eaf7e5ed8033505e2bbd28b8cf3942e99e86ec766ae8e4e74f04df33eaa`) and must remain untouched.
+> `out/` and `backups/` are Git-ignored local artifacts. The images below document verified milestones; they are not committed. The known-good `#64` baseline is `backups/mainline-6.14.7-layer3-usbhid.img` (SHA-256 `6b0c3eaf7e5ed8033505e2bbd28b8cf3942e99e86ec766ae8e4e74f04df33eaa`) and the Layer 4 charger image is `backups/mainline-6.14.7-layer4-charger.img` (SHA-256 `e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`); both must remain untouched. The current Layer 5 golden image is `backups/mainline-6.14.7-layer5-upower.img` (SHA-256 `7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`).
 
 | Step | Local artifact | SHA-256 | Verified result |
 | :--- | :--- | :--- | :--- |
@@ -60,8 +60,15 @@ python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --
 | **2 — PM6150L RGB status LED** | `out/mainline-6.14.7-test-typec-rgbled.img` | `90eb10ec673c…` | `rgb:status` on LPG channels 1/2/3 with `CONFIG_LEDS_QCOM_LPG=y`, `CONFIG_LEDS_CLASS_MULTICOLOR=y`, `CONFIG_QCOM_PBS=y`, `CONFIG_PWM=y` |
 | **3 Phase A/B/C — battery therm + charger** | `out/mainline-6.14.7-test-typec-rgbled-temp.img` | `8219ebd8b538…` | `batt_therm` fixed to PM6150L `ADC5_GPIO4_100K_PU` (`0x55`) + `gpio10` `bias-high-impedance` (~34.1 °C); `pm6150_chgr_minimal.ko` v0.4 (`f337305ff92b…`) verified charging at both `500/500 mA` and the driver defaults (`FULLON_CHARGE`) |
 | **4 — boot-integrated charger golden image** | `out/mainline-6.14.7-layer4-charger.img` → `backups/mainline-6.14.7-layer4-charger.img` | `e1ccf48b7e71…` | Initramfs builds and auto-loads `pm6150_chgr_minimal.ko`; verified across a real reboot with `FULLON_CHARGE`, negative cell current, `rgb:status`, and the 5 V Type-C sink |
+| **5 — UPower status golden image** | `out/mainline-6.14.7-layer5-upower.img` → `backups/mainline-6.14.7-layer5-upower.img` | `7f3b9da59db9…` | `qcom_qg` is `scope=Device`; `rmx3081_battery_status` forwards real telemetry and reports `Charging`; UPower shows `rmx3081_battery` as the single system battery with positive energy rate |
 
 The charger driver is an out-of-tree module from [asidko/pm6150-charger-mainline](https://github.com/asidko/pm6150-charger-mainline) (GPL-2.0). Its unmodified v0.4 source is vendored in `mainline/modules/pm6150_chgr_minimal/` with the upstream license and author credit preserved. `mainline/build_layer2.sh` builds it out-of-tree against the target kernel, places it in the initramfs, and `/init` loads it with `enable_writes=1 reassert_period_ms=1000 term_capacity=100` before USB/userspace startup.
+
+### Battery status integration
+
+`mainline/modules/rmx3081_battery_status/` is an RMX3081-specific, status-only implementation of the upstream `joyeuse_battery_shim` concept. It contains no Joyeuse OCV table, capacity smoothing, or monotonicity filter: voltage, capacity, temperature, and charge-full values are forwarded directly from `qcom_qg`; only current sign is normalized to the kernel convention. It registers `rmx3081_battery` with `MODEL_NAME=RMX3081-4500` and `MANUFACTURER=Realme`, and derives `STATUS` from the TCPM source `ONLINE` property plus actual battery current with hysteresis.
+
+The companion `mainline/patches/0001-power-supply-qcom_qg-expose-scope-device.patch` (upstream-credited) marks `qcom_qg` as `scope=Device`. `mainline/build_layer2.sh` applies it idempotently before the kernel build, so UPower treats the synthetic `rmx3081_battery` as the system battery while the raw gauge remains available for diagnostics and the charger module.
 
 ### Charger live checkpoint
 
@@ -73,3 +80,5 @@ Read-only checks on the live `6.14.7-sm7125+` system confirmed:
 * `BAT_CHG_STATUS_1` remained `0x03` (`FULLON_CHARGE`) throughout both runs. The APSD result identifies a CDP source; the cell current reflects source/system-load/charge-loop conditions rather than a driver-reduced ICL/FCC.
 * **Layer 4 boot validation:** the AVB-signed 64 MiB image `out/mainline-6.14.7-layer4-charger.img` (SHA-256 `e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`) was flashed to `boot` and verified across a real reboot. `/init` loaded the module at boot with no manual `insmod`; `lsmod` showed `pm6150_chgr_minimal`, `USBIN_CURRENT_LIM = 0x24`, `FAST_CHRG_CUR_CFG = 0x28`, and `BAT_CHG_STATUS_1 = 0x03`. `qcom_qg` reported 36.0 °C and −434 to −467 mA, while `rgb:status` and the 5 V Type-C sink were active. A three-sample stability check kept all monitored registers fixed and produced no charger faults.
 * The verified image is preserved as the Layer 4 golden backup `backups/mainline-6.14.7-layer4-charger.img`; the `#64` rollback image remains untouched.
+* **Layer 5 UPower validation:** the AVB-signed 64 MiB image `out/mainline-6.14.7-layer5-upower.img` (SHA-256 `7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`) was flashed and rebooted. Both modules auto-loaded; `qcom_qg/scope` read `Device`; `rmx3081_battery` matched the raw gauge capacity/voltage/temp and reported `current_now = +422363 µA` while charging. UPower 1.91 showed `rmx3081_battery` as the system battery with `state: charging`, positive energy rate, and the Type-C line-power device online. Simulated input-loss and discharge transitions updated cleanly, normal charging was restored, and five consecutive status samples showed no flapping or driver faults.
+* The verified image is preserved as the current golden backup `backups/mainline-6.14.7-layer5-upower.img`; the `#64` and Layer 4 images remain untouched.

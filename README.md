@@ -10,10 +10,12 @@ Public working tree for the mainline Linux bring-up on the Realme 8 Pro
 
 ## Hardware status
 
-The known-good rollback baseline is checkpoint `#64`. The current charger
-golden image is `backups/mainline-6.14.7-layer4-charger.img` (SHA-256
-`e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`), which
-starts battery charging automatically on every boot.
+The known-good rollback baseline is checkpoint `#64`, and the previous
+charger golden image is `backups/mainline-6.14.7-layer4-charger.img` (SHA-256
+`e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`). The current
+golden image is `backups/mainline-6.14.7-layer5-upower.img` (SHA-256
+`7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`), which
+starts charging automatically and exposes an accurate UPower battery status.
 
 | Subsystem | Status | Notes |
 | :--- | :--- | :--- |
@@ -27,7 +29,7 @@ starts battery charging automatically on every boot.
 | Haptics / flash LED | Working | `pm6150_vib`, `pm6150l_flash` |
 | RGB status LED | Working | PM6150L `rgb:status` on LPG channels 1/2/3 |
 | Thermals / RTC | Working | `qcom-tsens`, PMIC thermal zones, PM6150L ADC battery thermistor, `/dev/rtc0` |
-| Battery / charging | Working (Layer 4 image) | `qcom_qg`; SMB5 charging auto-starts from the initramfs at 1.8 A ICL / 2 A FCC with software JEITA |
+| Battery / charging | Working (Layer 5 image) | `qcom_qg` telemetry plus `rmx3081_battery` UPower status; SMB5 charging auto-starts from the initramfs at 1.8 A ICL / 2 A FCC with software JEITA |
 | Wi-Fi | Blocked | `ath10k_snoc` binds, but the `QCOM_SCM_MP_ASSIGN` path hangs in QHEE |
 | Audio | Blocked | ADSP/GPU-zap authentication returns `0xffcfffbb` (`-22`) |
 | Cellular | Partial | Modem remoteproc boots; EFS/data setup is blocked by secure-memory assignment |
@@ -51,6 +53,17 @@ module was already loaded, `BAT_CHG_STATUS_1` was `0x03`, `qcom_qg` reported
 36.0 °C and about 0.43–0.47 A charging current, and both `rgb:status` and the
 5 V Type-C sink were active. See [MAINLINE.md](MAINLINE.md) for the full
 register-level checkpoint.
+
+### UPower battery status
+
+The Layer 5 image adds `rmx3081_battery_status`, a status-only implementation
+of the upstream shim concept. It forwards real `qcom_qg` voltage, capacity,
+temperature, and charge-full values without a Joyeuse OCV curve or capacity
+filter, normalizes current to the kernel convention, and derives `STATUS`
+from Type-C input presence and actual current with hysteresis. A small
+`qcom_qg` patch marks the raw gauge as `scope=Device`; UPower 1.91 therefore
+presents `rmx3081_battery` as the system battery with `state: charging` and a
+positive energy rate instead of incorrectly reporting discharge.
 
 ### Recent findings
 
