@@ -100,6 +100,16 @@ make -j"$(nproc)" O="$OUT_DIR" ARCH=arm64 Image.gz modules
 mkdir -p "$WORK_DIR/mainline/images/modules"
 cp "$OUT_DIR/drivers/soc/qcom/rmtfs_mem.ko" "$WORK_DIR/mainline/images/modules/rmtfs_mem.ko"
 
+# Build the out-of-tree PM6150 SMB5 charger helper against this kernel.
+# Use a scratch build directory so no .o/.ko artifacts land in the source tree.
+PM6150_SRC="$WORK_DIR/mainline/modules/pm6150_chgr_minimal"
+PM6150_BUILD="/tmp/pm6150_chgr_minimal"
+rm -rf "$PM6150_BUILD"
+mkdir -p "$PM6150_BUILD"
+cp "$PM6150_SRC/Makefile" "$PM6150_SRC/pm6150_chgr_minimal.c" "$PM6150_BUILD/"
+make -C "$LINUX_DIR" O="$OUT_DIR" ARCH=arm64 M="$PM6150_BUILD" modules
+cp "$PM6150_BUILD/pm6150_chgr_minimal.ko" "$WORK_DIR/mainline/images/modules/pm6150_chgr_minimal.ko"
+
 cp "$OUT_DIR/arch/arm64/boot/Image.gz" "$WORK_DIR/mainline/images/Image.gz"
 python3 - << 'PY'
 from pathlib import Path
@@ -112,6 +122,7 @@ INITRAMFS_DIR="/tmp/initramfs"
 rm -rf "$INITRAMFS_DIR"
 mkdir -p "$INITRAMFS_DIR"/{bin,sbin,etc/dropbear,proc,sys,dev,mnt/pstore,mnt/modem,mnt/bt,root/.ssh,usr/bin,usr/sbin,var/log,var/run,lib/modules,lib/firmware/qcom/sm7125/realme/rmx3081}
 cp "$WORK_DIR/mainline/images/modules/rmtfs_mem.ko" "$INITRAMFS_DIR/lib/modules/rmtfs_mem.ko"
+cp "$WORK_DIR/mainline/images/modules/pm6150_chgr_minimal.ko" "$INITRAMFS_DIR/lib/modules/pm6150_chgr_minimal.ko"
 
 cp /bin/busybox "$INITRAMFS_DIR/bin/busybox"
 for cmd in sh ash ls cat cp mv rm mkdir mount umount ip ifconfig route sleep dmesg ps kill grep sed awk chmod chown ln mknod switch_root udhcpc udhcpd telnetd insmod lsmod rmmod timeout losetup chroot df; do
@@ -168,6 +179,14 @@ mount -t tmpfs tmpfs /dev/shm 2>/dev/null || true
 mount -t devpts devpts /dev/pts
 mount -t configfs none /sys/kernel/config 2>/dev/null || true
 mount -t pstore pstore /mnt/pstore 2>/dev/null || true
+
+# Load the PM6150 SMB5 charger helper (non-fatal if the module is absent)
+if [ -f /lib/modules/pm6150_chgr_minimal.ko ]; then
+  for _i in 1 2 3 4 5; do
+    insmod /lib/modules/pm6150_chgr_minimal.ko enable_writes=1 reassert_period_ms=1000 term_capacity=100 >>/var/log/pm6150_chgr_insmod.log 2>&1 && break
+    sleep 1
+  done
+fi
 
 # 1. Bring up USB RNDIS gadget + Dropbear SSH FIRST so we never lose console
 G=/sys/kernel/config/usb_gadget/g1
