@@ -11,4 +11,11 @@ if [ -f /usr/local/firmware/mt7601u.bin ] && [ -d /proc/1/root/lib/firmware ]; t
         ln -s /usr/local/firmware/mt7601u.bin /proc/1/root/lib/firmware/mt7601u.bin 2>/dev/null || true
     fi
 fi
+# USB adapters may appear at any time. Start the watcher detached so adapter
+# discovery, association, and DHCP can never hold up the desktop boot.
+if [ -x /usr/local/bin/rmx3081-wifi-watch ]; then
+    mkdir -p /var/log 2>/dev/null || true
+    /usr/bin/setsid /usr/local/bin/rmx3081-wifi-watch \
+        >>/var/log/rmx3081-wifi-watch.log 2>&1 </dev/null &
+fi
 exit 0

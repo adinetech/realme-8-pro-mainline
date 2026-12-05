@@ -47,6 +47,7 @@ exec /usr/local/wifitools/busybox udhcpc "$@"
 EOF
 chmod 0755 "$STAGE/usr/local/bin/udhcpc"
 install -m 0755 "$WORK/tools/rmx3081-wifi-up" "$STAGE/usr/local/bin/rmx3081-wifi-up"
+install -m 0755 "$WORK/tools/rmx3081-wifi-watch" "$STAGE/usr/local/bin/rmx3081-wifi-watch"
 install -m 0755 "$WORK/tools/rmx3081-cam-boot-hook" "$STAGE/usr/local/bin/rmx3081-cam-boot-hook"
 install -m 0755 "$WORK/tools/udhcpc-default.script" "$STAGE/usr/local/etc/udhcpc.script"
 install -m 0644 "$FW" "$STAGE/usr/local/firmware/mt7601u.bin"

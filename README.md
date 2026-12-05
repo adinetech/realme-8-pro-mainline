@@ -46,8 +46,8 @@ Bluetooth, charging/UPower, and Layer 8 8MP camera capture.
 | RGB status LED | Working | PM6150L `rgb:status` on LPG channels 1/2/3 |
 | Thermals / RTC | Working | `qcom-tsens`, PMIC thermal zones, PM6150L ADC battery thermistor, `/dev/rtc0` |
 | Battery / charging | Working (Layer 5 image) | `qcom_qg` telemetry plus `rmx3081_battery` UPower status; SMB5 charging auto-starts from the initramfs at 1.8 A ICL / 2 A FCC with software JEITA |
-| USB Wi-Fi | Driver ready (Layer 9 image) | MT7601U `148f:7601` support, firmware, `wpa_supplicant`, `iw`, and DHCP helper verified; physical adapter association pending |
-| USB Ethernet | Driver ready (Layer 9 image) | ASIX AX88179/AX88178A built in; physical adapter link test pending |
+| USB Wi-Fi | Auto-connect configured (Layer 9 image) | MT7601U `148f:7601` support, firmware, `wpa_supplicant`, `iw`, and DHCP helper verified; persistent boot/hotplug auto-connect installed; physical adapter association pending |
+| USB Ethernet | Auto-DHCP configured (Layer 9 image) | ASIX AX88179/AX88178A built in; the boot/hotplug watcher supplies DHCP when an ASIX `eth0` appears; physical adapter link test pending |
 | Wi-Fi (internal WCN3990) | Blocked | `ath10k_snoc` binds, but the `QCOM_SCM_MP_ASSIGN` path hangs in QHEE |
 | Audio | Blocked | ADSP/GPU-zap authentication returns `0xffcfffbb` (`-22`) |
 | Cellular | Partial | Modem remoteproc boots; EFS/data setup is blocked by secure-memory assignment |
@@ -191,11 +191,20 @@ own network settings, then connect the adapter through USB host and run:
 The helper checks the firmware, configuration, and interface before starting
 `wpa_supplicant`, then performs bounded DHCP using
 `/usr/local/etc/udhcpc.script`. `RMX3081_WLAN`, `RMX3081_WPA_CONF`, and
-`RMX3081_WIFI_RUNDIR` override its defaults. No network credentials are stored
-in this repository. `tools/build-wifi-runtime.sh` creates the runtime overlay;
+`RMX3081_WIFI_RUNDIR` override its defaults. No network credentials are stored in this repository. `tools/build-wifi-runtime.sh` creates the runtime overlay;
 `tools/install-wifi-rootfs.sh` installs it idempotently into a mounted active
 or fallback rootfs, verifies firmware integrity, checks available space, and
-preserves existing local configuration.
+preserves existing local configuration while enforcing mode `0600` on
+`/usr/local/etc/wpa_supplicant.conf`.
+
+The boot hook starts `/usr/local/bin/rmx3081-wifi-watch` (mode `0755`) with
+`setsid`, redirects its output to `/var/log/rmx3081-wifi-watch.log`, and
+returns immediately. The watcher polls every 5 seconds and never holds up
+boot or SSH when no USB adapter is attached. When `wlan0` appears without an
+IPv4 address, it invokes `rmx3081-wifi-up` in the background. When an ASIX
+AX88179/AX88178A `eth0` appears without IPv4, it brings the link up, runs a
+bounded `udhcpc` request, and starts background lease renewal. `usb0` RNDIS
+SSH remains independent.
 
 Layer 9 passed the Layer 6/7B/8 regression checks: charging and positive UPower
 rate, powered Bluetooth at `02:00:00:00:00:01`, `rgb:status`, and an exact
