@@ -91,6 +91,19 @@
 		regulator-boot-on;
 	};
 
+	camera_rear2_vdig_ldo: regulator-camera-rear2-vdig {
+		compatible = "regulator-fixed";
+		regulator-name = "camera_rear2_vdig_ldo";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		regulator-enable-ramp-delay = <135>;
+		gpio = <&tlmm 70 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vreg_s5a_2p0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&rmx3081_camera_rear2_vdig_en>;
+	};
+
 	wcd937x: codec {
 		compatible = "qcom,wcd9375-codec";
 		reset-gpios = <&tlmm 58 GPIO_ACTIVE_LOW>;
@@ -289,6 +302,11 @@
 		compatible = "qcom,pm6150l-rpmh-regulators";
 		qcom,pmic-id = "c";
 
+		vreg_s8b_1p2: smps8 {
+			regulator-min-microvolt = <1120000>;
+			regulator-max-microvolt = <1408000>;
+		};
+
 		vreg_l1c_1p8: ldo1 {
 			regulator-min-microvolt = <1616000>;
 			regulator-max-microvolt = <1984000>;
@@ -453,6 +471,59 @@
 
 &tlmm {
 	gpio-reserved-ranges = <0 4>, <34 4>, <59 4>;
+
+	pm8008_active: pm8008-active-state {
+		mux {
+			pins = "gpio42";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio42";
+			bias-pull-up;
+			output-high;
+			drive-strength = <2>;
+		};
+	};
+
+	rmx3081_camera_rear2_vdig_en: camera-rear2-dvdd-en-default-state {
+		mux {
+			pins = "gpio70";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio70";
+			bias-disable;
+			drive-strength = <2>;
+		};
+	};
+
+	cam_mclk4_active: cam-mclk4-active-state {
+		mux {
+			pins = "gpio23";
+			function = "cam_mclk";
+		};
+
+		config {
+			pins = "gpio23";
+			bias-disable;
+			drive-strength = <6>;
+		};
+	};
+
+	cam_hi846_reset_default: cam-hi846-reset-default-state {
+		mux {
+			pins = "gpio32";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio32";
+			bias-disable;
+			drive-strength = <2>;
+		};
+	};
 
 	ts_pins_default: ts-pins-default-state {
 		pins = "gpio8", "gpio9";
@@ -812,6 +883,76 @@
 	};
 };
 
+&i2c9 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	pm8008: pmic@8 {
+		compatible = "qcom,pm8008";
+		reg = <0x08>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&pm8008_active>;
+
+		vdd-l1-l2-supply = <&vreg_s8b_1p2>;
+		vdd-l3-l4-supply = <&vreg_bob>;
+		vdd-l5-supply = <&vreg_s5a_2p0>;
+		vdd-l6-supply = <&vreg_bob>;
+		vdd-l7-supply = <&vreg_bob>;
+
+		gpio-controller;
+		#gpio-cells = <2>;
+		gpio-ranges = <&pm8008 0 0 2>;
+		interrupt-controller;
+		#interrupt-cells = <2>;
+		#thermal-sensor-cells = <0>;
+
+		regulators {
+			pm8008_l1: ldo1 {
+				regulator-name = "pm8008_l1";
+				regulator-min-microvolt = <528000>;
+				regulator-max-microvolt = <1104000>;
+			};
+
+			pm8008_l2: ldo2 {
+				regulator-name = "pm8008_l2";
+				regulator-min-microvolt = <528000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			pm8008_l3: ldo3 {
+				regulator-name = "pm8008_l3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l4: ldo4 {
+				regulator-name = "pm8008_l4";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l5: ldo5 {
+				regulator-name = "pm8008_l5";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			pm8008_l6: ldo6 {
+				regulator-name = "pm8008_l6";
+				regulator-min-microvolt = <1504000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l7: ldo7 {
+				regulator-name = "pm8008_l7";
+				regulator-min-microvolt = <1504000>;
+				regulator-max-microvolt = <3304000>;
+			};
+		};
+	};
+};
+
 &pm6150l_adc {
 	pinctrl-names = "default";
 	pinctrl-0 = <&batt_therm_default>;
@@ -847,6 +988,64 @@
 	vqmmc-supply = <&vreg_l6c_3p0>;
 	cd-gpios = <&tlmm 69 GPIO_ACTIVE_HIGH>;
 	status = "okay";
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	status = "okay";
+
+	hi846: camera@22 {
+		compatible = "hynix,hi846";
+		reg = <0x22>;
+
+		clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		clock-names = "xvclk";
+		clock-frequency = <24000000>;
+		assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 32 GPIO_ACTIVE_LOW>;
+
+		vddio-supply = <&pm8008_l5>;
+		vdda-supply = <&pm8008_l4>;
+		vddd-supply = <&camera_rear2_vdig_ldo>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk4_active &cam_hi846_reset_default>;
+
+		orientation = <1>;
+		rotation = <270>;
+
+		port {
+			hi846_ep: endpoint {
+				data-lanes = <0 1 2 3>;
+				link-frequencies = /bits/ 64 <80000000 200000000>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+};
+
+&camss {
+	vdda-phy-supply = <&vreg_l4a_0p88>;
+	vdda-pll-supply = <&vreg_l3c_1p23>;
+
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@1 {
+			csiphy1_ep: endpoint {
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&hi846_ep>;
+			};
+		};
+	};
 };
 
 #include "abl_compat_stubs.dtsi"
