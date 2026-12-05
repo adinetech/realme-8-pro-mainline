@@ -17,7 +17,7 @@ Mainline Linux `6.14.7-sm7125+` bring-up on **Realme 8 Pro** (`RMX3081`, Snapdra
 | **Thermals & RTC** | Working | `qcom-tsens` (`thermal_zone0..24`), `pm6150l-thermal`, `pm6150-thermal`, battery `batt_therm` on PM6150L `ADC5_GPIO4_100K_PU` (`0x55`), `/dev/rtc0` |
 | **USB (`dwc3` + `pm6150_typec`)** | Working | USB RNDIS SSH, `pm6150_typec` + `pm6150_vbus`, OTG Host/HID/Storage (`=y`); dual-role 5 V Type-C sink in test image |
 | **Bluetooth** | Working | `wcn399x` (`hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y`) |
-| **Battery** | Working (test module) | `qcom_qg` + sane `batt_therm` (~34 °C); out-of-tree `pm6150_chgr_minimal` v0.4 from `asidko/pm6150-charger-mainline` verified at default `1800/2000 mA` in `FULLON_CHARGE` |
+| **Battery** | Working (Layer 4 image) | `qcom_qg` + sane `batt_therm`; `pm6150_chgr_minimal` v0.4 from `asidko/pm6150-charger-mainline` is built into the initramfs and auto-loads at boot with default `1800/2000 mA` limits (`FULLON_CHARGE`) |
 | **Wi-Fi (`WCN3990`)** | Blocked | `ath10k_snoc` binds, `rmtfs_mem` `SMC 0x42000c16` (`HLOS+MSS_MSA`) deadlocks `QHEE` (`EL2`) |
 | **Audio (`ADSP` / `LPASS`)** | Blocked | QDSP6/SoundWire/`wcd937x` wired, `adsp.mdt` (`pas_id=1`) rejected by `TZ` (`0xffcfffbb` / `-22`) |
 
@@ -59,8 +59,9 @@ python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --
 | **1 — 5 V dual-role Type-C sink** | `out/mainline-6.14.7-test-typec-sink.img` | `744d563ad13e…` | `power-role = "dual"`, `try-power-role = "sink"`, 5 V sink PDO; USB RNDIS and 5 V VBUS active |
 | **2 — PM6150L RGB status LED** | `out/mainline-6.14.7-test-typec-rgbled.img` | `90eb10ec673c…` | `rgb:status` on LPG channels 1/2/3 with `CONFIG_LEDS_QCOM_LPG=y`, `CONFIG_LEDS_CLASS_MULTICOLOR=y`, `CONFIG_QCOM_PBS=y`, `CONFIG_PWM=y` |
 | **3 Phase A/B/C — battery therm + charger** | `out/mainline-6.14.7-test-typec-rgbled-temp.img` | `8219ebd8b538…` | `batt_therm` fixed to PM6150L `ADC5_GPIO4_100K_PU` (`0x55`) + `gpio10` `bias-high-impedance` (~34.1 °C); `pm6150_chgr_minimal.ko` v0.4 (`f337305ff92b…`) verified charging at both `500/500 mA` and the driver defaults (`FULLON_CHARGE`) |
+| **4 — boot-integrated charger golden image** | `out/mainline-6.14.7-layer4-charger.img` → `backups/mainline-6.14.7-layer4-charger.img` | `e1ccf48b7e71…` | Initramfs builds and auto-loads `pm6150_chgr_minimal.ko`; verified across a real reboot with `FULLON_CHARGE`, negative cell current, `rgb:status`, and the 5 V Type-C sink |
 
-The charger driver is an out-of-tree module from [asidko/pm6150-charger-mainline](https://github.com/asidko/pm6150-charger-mainline) (GPL-2.0). This repository carries only the board DTS/build integration and verification results; it does not vendor the driver.
+The charger driver is an out-of-tree module from [asidko/pm6150-charger-mainline](https://github.com/asidko/pm6150-charger-mainline) (GPL-2.0). Its unmodified v0.4 source is vendored in `mainline/modules/pm6150_chgr_minimal/` with the upstream license and author credit preserved. `mainline/build_layer2.sh` builds it out-of-tree against the target kernel, places it in the initramfs, and `/init` loads it with `enable_writes=1 reassert_period_ms=1000 term_capacity=100` before USB/userspace startup.
 
 ### Charger live checkpoint
 
@@ -70,3 +71,5 @@ Read-only checks on the live `6.14.7-sm7125+` system confirmed:
 * **Default-limit validation:** `enable_writes=1`, `reassert_period_ms=1000`, `term_capacity=100`, leaving `icl_ma=1800` and `fcc_ma=2000` at their built-in defaults. Hardware followed with `USBIN_CURRENT_LIM = 0x24`, `FAST_CHRG_CUR_CFG = 0x28`, `APSD_RESULT (0x1308) = 0x04` (CDP), `USBIN_ICL_OPTIONS (0x1366) = 0x01`, and `USBIN_INT_RT_STS (0x1310) = 0x10` (USB present, OV/UV clear).
 * A 90.6-second, 19-sample default-limit run stayed at **34.4–34.6 °C**, battery voltage rose **3.899163 → 3.917848 V**, and cell current stayed **−734 to −764 mA** (charging). Every monitored SMB5 register was stable and `dmesg` produced no driver output or faults. The `qcom_qg` capacity estimate stepped 36 → 42%; voltage and current are the meaningful instantaneous evidence, not a literal 6% charge in 90 seconds.
 * `BAT_CHG_STATUS_1` remained `0x03` (`FULLON_CHARGE`) throughout both runs. The APSD result identifies a CDP source; the cell current reflects source/system-load/charge-loop conditions rather than a driver-reduced ICL/FCC.
+* **Layer 4 boot validation:** the AVB-signed 64 MiB image `out/mainline-6.14.7-layer4-charger.img` (SHA-256 `e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`) was flashed to `boot` and verified across a real reboot. `/init` loaded the module at boot with no manual `insmod`; `lsmod` showed `pm6150_chgr_minimal`, `USBIN_CURRENT_LIM = 0x24`, `FAST_CHRG_CUR_CFG = 0x28`, and `BAT_CHG_STATUS_1 = 0x03`. `qcom_qg` reported 36.0 °C and −434 to −467 mA, while `rgb:status` and the 5 V Type-C sink were active. A three-sample stability check kept all monitored registers fixed and produced no charger faults.
+* The verified image is preserved as the Layer 4 golden backup `backups/mainline-6.14.7-layer4-charger.img`; the `#64` rollback image remains untouched.

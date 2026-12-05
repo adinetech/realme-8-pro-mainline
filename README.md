@@ -10,7 +10,10 @@ Public working tree for the mainline Linux bring-up on the Realme 8 Pro
 
 ## Hardware status
 
-The known-good rollback baseline is checkpoint `#64`.
+The known-good rollback baseline is checkpoint `#64`. The current charger
+golden image is `backups/mainline-6.14.7-layer4-charger.img` (SHA-256
+`e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`), which
+starts battery charging automatically on every boot.
 
 | Subsystem | Status | Notes |
 | :--- | :--- | :--- |
@@ -24,7 +27,7 @@ The known-good rollback baseline is checkpoint `#64`.
 | Haptics / flash LED | Working | `pm6150_vib`, `pm6150l_flash` |
 | RGB status LED | Working | PM6150L `rgb:status` on LPG channels 1/2/3 |
 | Thermals / RTC | Working | `qcom-tsens`, PMIC thermal zones, PM6150L ADC battery thermistor, `/dev/rtc0` |
-| Battery / charging | Working (out-of-tree module) | `qcom_qg` fuel gauge; SMB5 charging with software JEITA; verified 1.8 A ICL / 2 A FCC |
+| Battery / charging | Working (Layer 4 image) | `qcom_qg`; SMB5 charging auto-starts from the initramfs at 1.8 A ICL / 2 A FCC with software JEITA |
 | Wi-Fi | Blocked | `ath10k_snoc` binds, but the `QCOM_SCM_MP_ASSIGN` path hangs in QHEE |
 | Audio | Blocked | ADSP/GPU-zap authentication returns `0xffcfffbb` (`-22`) |
 | Cellular | Partial | Modem remoteproc boots; EFS/data setup is blocked by secure-memory assignment |
@@ -34,14 +37,20 @@ The known-good rollback baseline is checkpoint `#64`.
 
 Battery charging uses the out-of-tree `pm6150_chgr_minimal` driver from
 [asidko/pm6150-charger-mainline](https://github.com/asidko/pm6150-charger-mainline)
-(GPL-2.0). This repository provides the board DTS/build integration and
-verification results; it does not vendor the driver.
+(GPL-2.0). The unmodified v0.4 source is vendored in
+`mainline/modules/pm6150_chgr_minimal/` with its upstream license and author
+credit; `mainline/build_layer2.sh` builds it out-of-tree and packs it into the
+boot initramfs.
 
-On the RMX3081 test image, the module's default limits (`icl_ma=1800`,
-`fcc_ma=2000`) produced `FULLON_CHARGE` with stable SMB5 registers and no OV/UV
-or `dmesg` faults during a 90.6-second supervised run. Battery temperature
-stayed at 34.4–34.6 °C and cell current was about 0.73–0.76 A from a USB-C CDP
-source. See [MAINLINE.md](MAINLINE.md) for the full register-level checkpoint.
+The Layer 4 image starts charging automatically: `/init` loads the module with
+`enable_writes=1 reassert_period_ms=1000 term_capacity=100` before USB and
+userspace startup. On the RMX3081, the default limits (`icl_ma=1800`,
+`fcc_ma=2000`) produced `FULLON_CHARGE` with stable SMB5 registers and no
+OV/UV or `dmesg` faults. The layer was verified across a real reboot: the
+module was already loaded, `BAT_CHG_STATUS_1` was `0x03`, `qcom_qg` reported
+36.0 °C and about 0.43–0.47 A charging current, and both `rgb:status` and the
+5 V Type-C sink were active. See [MAINLINE.md](MAINLINE.md) for the full
+register-level checkpoint.
 
 ### Recent findings
 
