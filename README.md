@@ -11,11 +11,15 @@ Public working tree for the mainline Linux bring-up on the Realme 8 Pro
 ## Hardware status
 
 The known-good rollback baseline is checkpoint `#64`, and the previous
-charger golden image is `backups/mainline-6.14.7-layer4-charger.img` (SHA-256
-`e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`). The current
-golden image is `backups/mainline-6.14.7-layer5-upower.img` (SHA-256
-`7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`), which
-starts charging automatically and exposes an accurate UPower battery status.
+golden images are `backups/mainline-6.14.7-layer4-charger.img` (SHA-256
+`e1ccf48b7e71e9101ca96b2c4d5fce0d1739746d115951ff1532741fa5c7f784`) and
+`backups/mainline-6.14.7-layer5-upower.img` (SHA-256
+`7f3b9da59db94dd6d4b643d2141eed6e82710b26d6306d852f300cc2bdb3cc56`); the
+`#64`, Layer 4 and Layer 5 images must remain untouched. The current golden
+image is `backups/mainline-6.14.7-layer6-bt.img` (SHA-256
+`de52c94d2e1e062f1a4a1d9886582849d6d1913d982ad01d3edbfd7f2919a606`), which gives `wcn399x` a stable placeholder locally
+administered public BD_ADDR `02:00:00:00:00:01`, starts charging
+automatically and exposes an accurate UPower battery status.
 
 | Subsystem | Status | Notes |
 | :--- | :--- | :--- |
@@ -24,7 +28,7 @@ starts charging automatically and exposes an accurate UPower battery status.
 | GPU | Working | Adreno 618 with Freedreno; `SECVID_TRUST_CNTL` quirk |
 | Desktop / input | Working | Sway, Waybar, on-screen keyboard, touch and hardware keys |
 | USB / Type-C | Working | RNDIS/SSH, dual-role 5 V Type-C sink, OTG host, HID and mass storage |
-| Bluetooth | Working | `wcn399x`, `hci0`, `bluetoothd` |
+| Bluetooth | Working (Layer 6 image) | `wcn399x`, `hci0`, `bluetoothd`; stable placeholder locally administered public BD_ADDR `02:00:00:00:00:01` |
 | Storage | Working | UFS and microSD |
 | Haptics / flash LED | Working | `pm6150_vib`, `pm6150l_flash` |
 | RGB status LED | Working | PM6150L `rgb:status` on LPG channels 1/2/3 |
@@ -64,6 +68,17 @@ from Type-C input presence and actual current with hysteresis. A small
 `qcom_qg` patch marks the raw gauge as `scope=Device`; UPower 1.91 therefore
 presents `rmx3081_battery` as the system battery with `state: charging` and a
 positive energy rate instead of incorrectly reporting discharge.
+
+### Bluetooth BD_ADDR
+
+The Layer 6 image uses `local-bd-address` on the `bluetooth` child of
+`&uart3` to give the `wcn399x` controller the stable placeholder, locally
+administered public BD_ADDR `02:00:00:00:00:01`. The binding stores address
+bytes least-significant first, so the DTS literal is
+`[01 00 00 00 00 02]`. The existing `qca/crbtfw21.tlv` rampatch and
+`qca/crnv21.bin` NVM firmware remain in use; `bluetoothctl list`, `show`,
+`power on`, and `scan on` work immediately after boot without manually
+assigning a public address.
 
 ### Recent findings
 
