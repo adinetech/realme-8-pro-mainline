@@ -1,0 +1,46 @@
+From: Birk Skyum <birk.skyum@xxxxx>
+Date: Tue, 1 Dec 2026 12:29:44 -0500
+Subject: [PATCH] Bluetooth: hci_qca: reset IBS state on controller power off
+
+Adapted for the 6.14.7 qca_power_shutdown() layout from the upstream
+Birk Skyum fix for stale WCN3990 IBS state after controller power-off.
+
+When the controller loses power, stop the IBS work and timers, drop
+queued data and put both host-side IBS state machines back to asleep.
+This prevents frame reassembly errors and HCI_Reset (-110) timeouts on
+the next controller setup.
+
+Fixes: 3e4be65eb82c ("Bluetooth: hci_qca: Add poweroff support during hci down for wcn3990")
+Cc: stable@xxxxxxxxxxxxxxx
+Signed-off-by: Birk Skyum <birk.skyum@xxxxx>
+---
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -2179,12 +2179,25 @@
+ 	struct qca_power *power;
+ 
+ 	/* From this point we go into power off state. But serial port is
+-	 * still open, stop queueing the IBS data and flush all the buffered
+-	 * data in skb's.
++	 * still open, stop queueing the IBS data.
+ 	 */
+ 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+ 	set_bit(QCA_IBS_DISABLED, &qca->flags);
++	spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
++
++	/* The controller loses the IBS state with its power and comes back
++	 * with both sides asleep, as qca_open() assumes. Stop the IBS work and
++	 * timers, drop what they queued and start over from there.
++	 */
++	cancel_work_sync(&qca->ws_awake_device);
++	cancel_work_sync(&qca->ws_awake_rx);
++	del_timer_sync(&qca->wake_retrans_timer);
++	del_timer_sync(&qca->tx_idle_timer);
++
++	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
+ 	qca_flush(hu);
++	qca->tx_ibs_state = HCI_IBS_TX_ASLEEP;
++	qca->rx_ibs_state = HCI_IBS_RX_ASLEEP;
+ 	spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+ 
+ 	/* Non-serdev device usually is powered by external power

@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: adinetech <adinevikas925@gmail.com>
+Date: Sat, 26 Dec 2026 09:05:00 +0530
+Subject: [PATCH] firmware: qcom: tzmem: blacklist qcom,atoll-ab for RMX3081 ABL overlay
+
+On the Realme 8 Pro (RMX3081 / SM7125), ABL applies its stock dtbo[17]
+overlay at boot and overwrites the root /compatible property from
+"realme,rmx3081", "qcom,sm7125" to "qcom,atoll-ab-idp", "qcom,atoll-ab",
+"qcom,idp".
+
+Because "qcom,sm7125" is removed before qcom_tzmem_init() runs,
+of_machine_is_compatible("qcom,sm7125") returns false, causing the
+kernel to call qcom_scm_shm_bridge_enable() globally in QHEE. On SM7125,
+enabling SHM Bridge causes QCOM_SCM_MP_ASSIGN (0x42000c16) to deadlock
+in EL2 during rmtfs_mem assignment and causes PAS authentication
+(0x42000201) of a615_zap (id=13) and adsp (id=1) to fail with
+0xffcfffbb (-22).
+
+Add "qcom,atoll-ab" and "qcom,atoll-ab-idp" to qcom_tzmem_blacklist[] so
+SHM Bridge stays disabled even after ABL applies dtbo[17].
+
+Signed-off-by: adinetech <adinevikas925@gmail.com>
+---
+ drivers/firmware/qcom/qcom_tzmem.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/firmware/qcom/qcom_tzmem.c b/drivers/firmware/qcom/qcom_tzmem.c
+index 111111111111..222222222222 100644
+--- a/drivers/firmware/qcom/qcom_tzmem.c
++++ b/drivers/firmware/qcom/qcom_tzmem.c
+@@ -76,6 +76,8 @@ static bool qcom_tzmem_using_shm_bridge;
+ /* List of machines that are known to not support SHM bridge correctly. */
+ static const char *const qcom_tzmem_blacklist[] = {
+ 	"qcom,sc8180x",
++	"qcom,atoll-ab",
++	"qcom,atoll-ab-idp",
+ 	"qcom,sdm670", /* failure in GPU firmware loading */
+ 	"qcom,sdm845", /* reset in rmtfs memory assignment */
+ 	"qcom,sm7125",
+-- 
+2.47.0

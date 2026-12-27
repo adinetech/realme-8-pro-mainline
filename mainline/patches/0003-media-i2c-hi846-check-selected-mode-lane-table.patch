@@ -1,0 +1,62 @@
+From: RMX3081 mainline contributors
+Subject: [PATCH] media: i2c: hi846: validate the newly selected mode lane table
+
+The initial mode is 640x480, which only has a 2-lane register table.
+Check the lane table of the mode being selected, not the previous mode,
+so 4-lane users can change the format at all.
+
+Signed-off-by: RMX3081 mainline contributors
+---
+--- a/drivers/media/i2c/hi846.c
++++ b/drivers/media/i2c/hi846.c
+@@ -1707,35 +1707,37 @@
+ 	if (format->which == V4L2_SUBDEV_FORMAT_TRY) {
+ 		*v4l2_subdev_state_get_format(sd_state, format->pad) = *mf;
+ 		return 0;
++	}
++
++	mutex_lock(&hi846->mutex);
++
++	if (hi846->streaming) {
++		mutex_unlock(&hi846->mutex);
++		return -EBUSY;
+ 	}
+ 
++	hi846->fmt = fmt;
++
++	hi846->cur_mode =
++		v4l2_find_nearest_size(supported_modes,
++				       ARRAY_SIZE(supported_modes),
++				       width, height, mf->width, mf->height);
+ 	if (hi846->nr_lanes == 2) {
+ 		if (!hi846->cur_mode->reg_list_2lane.num_of_regs) {
+ 			dev_err(&client->dev,
+ 				"this mode is not supported for 2 lanes\n");
++			mutex_unlock(&hi846->mutex);
+ 			return -EINVAL;
+ 		}
+ 	} else {
+ 		if (!hi846->cur_mode->reg_list_4lane.num_of_regs) {
+ 			dev_err(&client->dev,
+ 				"this mode is not supported for 4 lanes\n");
++			mutex_unlock(&hi846->mutex);
+ 			return -EINVAL;
+ 		}
+-	}
+-
+-	mutex_lock(&hi846->mutex);
+-
+-	if (hi846->streaming) {
+-		mutex_unlock(&hi846->mutex);
+-		return -EBUSY;
+ 	}
+ 
+-	hi846->fmt = fmt;
+-
+-	hi846->cur_mode =
+-		v4l2_find_nearest_size(supported_modes,
+-				       ARRAY_SIZE(supported_modes),
+-				       width, height, mf->width, mf->height);
+ 	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
+ 		hi846->cur_mode->width, hi846->cur_mode->height);
+ 

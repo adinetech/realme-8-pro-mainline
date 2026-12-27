@@ -1,0 +1,25 @@
+From: RMX3081 mainline contributors
+Subject: [PATCH] media: i2c: hi846: clear positive PM success in write helper
+
+pm_runtime_get_if_in_use() returns 1 when it successfully takes a
+runtime PM reference. hi846_set_ctrl() stores that value in its error
+variable, so a successful VBLANK/exposure write leaves 1 in err.
+__v4l2_ctrl_handler_setup() treats that as an error and aborts sensor
+stream-on, which then powers the sensor back down.
+
+Clear a positive runtime-PM success value before performing the register
+write so success is reported as zero and real errors are still returned.
+
+Signed-off-by: RMX3081 mainline contributors
+---
+--- a/drivers/media/i2c/hi846.c
++++ b/drivers/media/i2c/hi846.c
+@@ -1270,6 +1270,8 @@
+ 
+ 	if (*err < 0)
+ 		return;
++	if (*err > 0)
++		*err = 0;
+ 
+ 	put_unaligned_be16(reg, buf);
+ 	put_unaligned_be16(val, buf + 2);

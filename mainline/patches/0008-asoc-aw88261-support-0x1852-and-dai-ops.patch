@@ -1,0 +1,88 @@
+From: Realme 8 Pro Mainline <mainline@rmx3081>
+Subject: [PATCH] ASoC: aw88261: support RMX3081 PID 0x1852, add dai_ops, fix boost/restart
+
+Realme 8 Pro (RMX3081) uses an Awinic smart PA reporting chip ID 0x1852
+on i2c0@0x35 over TERTIARY_MI2S_RX.
+
+Four minimal fixes are required for reliable speaker output:
+1. Accept chip ID 0x1852 (in addition to 0x2113) and store the detected ID.
+2. Provide an empty snd_soc_dai_ops struct on aw88261-aif to avoid a
+   NULL + 0x70 dereference in qcom_snd_sdw_startup().
+3. Skip aw88261_reg_force_set() on 0x1852: its BSTCTRL3/5-9 masks wipe
+   Realme's factory boost converter registers (0x62, 0x64..0x68) right
+   after aw88261_dev_check_sysst() passes, dropping SYSST to 0x0000.
+4. Force soft-reset + register reload in aw88261_reg_update() on 0x1852
+   so repeated playbacks relock the PLL and boost converter cleanly.
+
+---
+ sound/soc/codecs/aw88261.c | 14 ++++++++++++--
+ sound/soc/codecs/aw88261.h |  1 +
+ 2 files changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/codecs/aw88261.c b/sound/soc/codecs/aw88261.c
+--- a/sound/soc/codecs/aw88261.c
++++ b/sound/soc/codecs/aw88261.c
+@@ -280,6 +280,9 @@
+ 
+ static void aw88261_reg_force_set(struct aw88261 *aw88261)
+ {
++	if (aw88261->aw_pa->chip_id == AW88261_CHIP_ID_1852)
++		return;
++
+ 	if (aw88261->frcset_en == AW88261_FRCSET_ENABLE) {
+ 		/* set FORCE_PWM */
+ 		regmap_update_bits(aw88261->regmap, AW88261_BSTCTRL3_REG,
+@@ -668,7 +671,9 @@
+ 	int ret, i;
+ 
+ 	for (i = 0; i < AW88261_START_RETRIES; i++) {
+-		ret = aw88261_reg_update(aw88261, aw88261->phase_sync);
++		ret = aw88261_reg_update(aw88261,
++					 aw88261->phase_sync ||
++					 aw88261->aw_pa->chip_id == AW88261_CHIP_ID_1852);
+ 		if (ret) {
+ 			dev_err(aw88261->aw_pa->dev, "fw update failed, cnt:%d\n", i);
+ 			continue;
+@@ -710,10 +715,13 @@
+ 			AW88261_START_WORK_DELAY_MS);
+ }
+ 
++static const struct snd_soc_dai_ops aw88261_dai_ops = {};
++
+ static struct snd_soc_dai_driver aw88261_dai[] = {
+ 	{
+ 		.name = "aw88261-aif",
+ 		.id = 1,
++		.ops = &aw88261_dai_ops,
+ 		.playback = {
+ 			.stream_name = "Speaker_Playback",
+ 			.channels_min = 1,
+@@ -1198,7 +1206,7 @@
+ 		dev_err(&i2c->dev, "%s read chipid error. ret = %d", __func__, ret);
+ 		return ret;
+ 	}
+-	if (chip_id != AW88261_CHIP_ID) {
++	if (chip_id != AW88261_CHIP_ID && chip_id != AW88261_CHIP_ID_1852) {
+ 		dev_err(&i2c->dev, "unsupported device");
+ 		return -ENXIO;
+ 	}
+@@ -1213,7 +1221,7 @@
+ 	aw_dev->i2c = i2c;
+ 	aw_dev->regmap = regmap;
+ 	aw_dev->dev = &i2c->dev;
+-	aw_dev->chip_id = AW88261_CHIP_ID;
++	aw_dev->chip_id = chip_id;
+ 	aw_dev->acf = NULL;
+ 	aw_dev->prof_info.prof_desc = NULL;
+ 	aw_dev->prof_info.count = 0;
+diff --git a/sound/soc/codecs/aw88261.h b/sound/soc/codecs/aw88261.h
+--- a/sound/soc/codecs/aw88261.h
++++ b/sound/soc/codecs/aw88261.h
+@@ -412,6 +412,7 @@
+ 
+ enum aw88261_id {
+ 	AW88261_CHIP_ID = 0x2113,
++	AW88261_CHIP_ID_1852 = 0x1852,
+ };
+ 
+ enum {
