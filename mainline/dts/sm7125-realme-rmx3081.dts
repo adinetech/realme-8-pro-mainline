@@ -21,6 +21,7 @@
 /delete-node/ &tz_mem;
 /delete-node/ &ipa_fw_mem;
 /delete-node/ &rmtfs_mem;
+/delete-node/ &sdhc_1;
 
 / {
 	model = "Realme 8 Pro";
@@ -32,6 +33,7 @@
 	oppo,dtsi_no = <0x50e7>;
 
 	aliases {
+		/delete-property/ mmc1;
 		bluetooth0 = &bluetooth;
 		hsuart0 = &uart3;
 		wifi0 = &wifi;
@@ -1221,6 +1223,13 @@
 			};
 		};
 	};
+};
+
+&venus {
+	firmware-name = "qcom/sm7125/realme/rmx3081/venus.mdt";
+	/* Disabled until venus firmware is bundled or module-loaded after rootfs mount,
+	 * otherwise deferred probe blocks qcom-rpmhpd and qnoc-sc7180 sync_state(). */
+	status = "disabled";
 };
 
 #include "abl_compat_stubs.dtsi"
