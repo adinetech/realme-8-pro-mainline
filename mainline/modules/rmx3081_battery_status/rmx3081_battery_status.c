@@ -44,11 +44,12 @@
 #define REFRESH_MS              3000
 #define DEFAULT_DESIGN_UAH      4505000LL
 #define DEFAULT_TEMP_DC         250
-#define REST_CURRENT_UA         150000
+#define REST_CURRENT_UA         250000
 #define FULL_TAPER_UV           4410000
-#define FULL_TAPER_UA           150000
+#define FULL_TAPER_UA           200000
 #define OCV_SEED_MAX_ERR_UV     150000
 #define OCV_MAX_STEP_DENOM      50
+#define OCV_DRIFT_INTERVAL_NS   (10ULL * NSEC_PER_SEC)
 
 #define NUM_OCV_TEMPS           5
 #define NUM_OCV_ROWS            56
@@ -136,13 +137,13 @@ static int qg_current_sign = -1;
 module_param(qg_current_sign, int, 0644);
 MODULE_PARM_DESC(qg_current_sign,
 	"Multiplier from qcom_qg CURRENT_NOW to kernel convention "
-	"(positive=charging). Default -1 for Qualcomm raw convention.");
+	"(positive=charging). Default -1; use -2 on unpatched 10A QG kernels.");
 
-static int batt_r_int_mohm = 190;
+static int batt_r_int_mohm = 95;
 module_param(batt_r_int_mohm, int, 0644);
 MODULE_PARM_DESC(batt_r_int_mohm,
 	"Battery DC internal resistance in mOhm for IR compensation "
-	"(live-measured RMX3081 default: 190 mOhm across load & charge).");
+	"(live-measured RMX3081 default: 95 mOhm with true 10A ADC scaling).");
 
 static int full_uah_override = 0;
 module_param(full_uah_override, int, 0644);
@@ -191,6 +192,7 @@ static s64 fg_full_uah = DEFAULT_DESIGN_UAH;
 static s64 fg_charge_uah;
 static s64 fg_rem_ua_ms;
 static u64 fg_last_ns;
+static u64 fg_last_ocv_ns;
 static int fg_last_seed_uv;
 static int fg_last_seed_temp_dc;
 static const char *fg_seed_src = "none";
@@ -390,11 +392,12 @@ static int fg_init_locked(void)
 	fg_charge_uah = div64_s64(fg_full_uah * soc_bp, 10000LL);
 	fg_rem_ua_ms = 0;
 	fg_last_ns = ktime_get_boottime_ns();
+	fg_last_ocv_ns = fg_last_ns;
 	fg_last_seed_uv = seed_uv;
 	fg_last_seed_temp_dc = temp_dc;
 	fg_initialized = true;
 
-	pr_info("rmx3081_battery_status: v3.1 seeded via %s from %d uV @ %d.%d C (R_int=%d mOhm) -> %d.%02d%% (%lld / %lld uAh)\n",
+	pr_info("rmx3081_battery_status: v3.2 seeded via %s from %d uV @ %d.%d C (R_int=%d mOhm) -> %d.%02d%% (%lld / %lld uAh)\n",
 		fg_seed_src, seed_uv, temp_dc / 10, abs(temp_dc % 10),
 		batt_r_int_mohm, soc_bp / 100, soc_bp % 100,
 		fg_charge_uah, fg_full_uah);
@@ -451,9 +454,11 @@ static void fg_update_locked(void)
 		ocv_uah = div64_s64(fg_full_uah * ocv_bp, 10000LL);
 		err_uah = ocv_uah - fg_charge_uah;
 
-		if (abs(i_now_ua) < REST_CURRENT_UA) {
-			/* Near rest only: ~2% convergence per sample (pure CC under load/charge) */
+		if (abs(i_now_ua) < REST_CURRENT_UA &&
+		    now_ns - fg_last_ocv_ns >= OCV_DRIFT_INTERVAL_NS) {
+			/* Time-gated near-rest OCV drift correction (~2% every 10s) */
 			fg_charge_uah += div64_s64(err_uah, OCV_MAX_STEP_DENOM);
+			fg_last_ocv_ns = now_ns;
 		}
 
 		/* Full-charge taper convergence (Realme real 100% = 4.44 V) */
@@ -759,5 +764,5 @@ module_exit(rmx3081_battery_status_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("RMX3081 mainline contributors; upstream concept by asidko");
 MODULE_DESCRIPTION("RMX3081 factory 56-pt OCV + coulomb-counter fuel gauge shim");
-MODULE_VERSION("3.1");
+MODULE_VERSION("3.2");
 MODULE_SOFTDEP("pre: qcom_qg tcpm");

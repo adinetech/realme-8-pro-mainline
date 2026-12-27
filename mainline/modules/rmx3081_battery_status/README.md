@@ -1,6 +1,6 @@
 # rmx3081_battery_status
 
-RMX3081 fuel gauge and battery status shim (`v3.1`) for mainline Linux and UPower.
+RMX3081 fuel gauge and battery status shim (`v3.2`) for mainline Linux and UPower.
 
 - Concept and status/scope architecture credit:
   <https://github.com/asidko/pm6150-charger-mainline> (`joyeuse_battery_shim`,
@@ -12,7 +12,7 @@ RMX3081 fuel gauge and battery status shim (`v3.1`) for mainline Linux and UPowe
 Mainline `qcom_qg` computes `CAPACITY` via a linear interpolation of raw
 `VOLTAGE_NOW` between `3.40 V` and `4.45 V`, which jumps whenever charging or
 load current changes, and its `VOLTAGE_OCV` property can return a stale
-`3702800 uV` value. `rmx3081_battery_status` `v3.1` builds a coulomb-counter
+`3702800 uV` value. `rmx3081_battery_status` `v3.2` builds a coulomb-counter
 fuel gauge on top of `qcom_qg`'s real hardware telemetry:
 
 - **Factory 56-point OCV profile:** Embeds the `RMX3081` (`206B1`)
@@ -25,12 +25,12 @@ fuel gauge on top of `qcom_qg`'s real hardware telemetry:
 - **Live `CURRENT_NOW` integration:** Integrates instantaneous `CURRENT_NOW`
   (rather than `qcom_qg`'s slower `20–30+ s` FIFO `CURRENT_AVG`) over exact
   `ktime_get_boottime_ns()` deltas with sub-µAh remainder tracking.
-- **Measured DC internal resistance:** Default `batt_r_int_mohm=190`
+- **Measured DC internal resistance:** Default `batt_r_int_mohm=95`
   (validated via multi-step load regression `R² = 0.988` and charge-step
-  symmetry across `183.9–193.7 mΩ`).
-- **Gentle rest correction & taper pull:** Applies drift correction only at
-  rest (`|I| < 150 mA`) and full-charge taper convergence above `4.41 V`
-  (`0 < I < 150 mA`).
+  symmetry with true `QG_ADC_IBAT_10A` 305.176 µA/LSB current scaling).
+- **Time-gated rest correction & taper pull:** Applies drift correction only at
+  rest (`|I| < 250 mA`, rate-limited to once every `10 s`) and full-charge
+  taper convergence above `4.41 V` (`0 < I < 200 mA`).
 - **UPower status synthesis:** Normalizes current sign to kernel convention
   (`positive = charging`) and derives `STATUS` from Type-C `ONLINE` plus
   hysteresis.
@@ -42,8 +42,9 @@ keeps UPower from treating the raw gauge as a second system battery.
 ## Module Parameters
 
 - `qg_current_sign` (default `-1`): multiplier converting Qualcomm raw current
-  to kernel convention (`positive = charging`).
-- `batt_r_int_mohm` (default `190`): battery DC internal resistance in `mΩ`.
+  to kernel convention (`positive = charging`). Pass `-2` on unpatched `qcom_qg`
+  kernels lacking `0010` (`QG_ADC_IBAT_10A` 2× scaling).
+- `batt_r_int_mohm` (default `95`): battery DC internal resistance in `mΩ`.
 - `full_uah_override` (default `0`): optional aged full-charge capacity at
   `25 °C` in `µAh` (`0` = auto from `qcom_qg` / `4505000`).
 - `seed_capacity_pct` (default `-1`): optional initial SOC seed (`0..100`) for
