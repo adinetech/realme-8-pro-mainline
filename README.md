@@ -28,13 +28,13 @@ microSD fallback.
 | Bottom speaker (`AW88261`) | Working | `i2c0@0x35` over `TERTIARY_MI2S_RX`, PID `0x1852` patch (`0008`) |
 | Ultrawide camera (`HI846`) | Working | PM8008 + CCI0 + CAMSS + CSIPHY1; 4-lane `3264x2448` (8MP) & `1632x1224` packed 10-bit RAW |
 | Battery / charging | Working | In-kernel `qcom_qg` (`0010`–`0011`: 10A ADC subtype, DT `battery.yaml` 56-pt×5-temp OCV LUT, `R_int = 95 mΩ`, SDAM persistence, QG IRQs) + `qcom_smb5_charger` (`0012`–`0014`: IRQs, JEITA, `charge_behaviour` & `charge_control_*` AC passthrough) + `rmx3081-batt-guard` |
-| Video codec (`qcom-venus`) | Working | Hardware V4L2 M2M decoder (`/dev/video12`: `H.264`, `HEVC`, `VP8`, `VP9`, `MPEG-2`) & encoder (`/dev/video13`: `H.264`, `HEVC`, `VP8`), modular load with runtime PM |
+| Video codec (`qcom-venus`) | Working | Hardware V4L2 M2M decoder (`/dev/video12`: 1080p `H.264` ~79 FPS, `HEVC` ~81 FPS) & encoder (`/dev/video13`: 1080p `H.264` ~76 FPS, `HEVC` ~82 FPS via GStreamer `v4l2h264enc`/`v4l2h265enc`), runtime PM `suspended` when idle |
 | Power management (`cpuidle` / `s2idle`) | Working | PSCI OSI `cpuidle` (`WFI`, `cpu-sleep-0-0/1`), cluster `S0`/`S1` (CX retention) & `S2` (AOSS), `QCOM_ICC_BWMON`, `0` `sync_state()` blockers, `s2idle` suspend/resume verified |
 | Containers (Docker) | Working | Docker `29.1.3` with `cgroup2`, `overlay2`, full `docker0` bridge + NAT modules |
 | Haptics / Flash / RGB LED | Working | `pm6150_vib`, `pm6150l_flash`, PM6150L `rgb:status` (LPG 1/2/3) |
 | Thermals / RTC | Working | `qcom-tsens`, PMIC zones, battery thermistor ADC, `/dev/rtc0` |
 | USB Wi-Fi / Ethernet | Configured | Built-in `MT7601U` (`148f:7601`) & `AX88179/AX88178A` with hotplug watcher (adapter test pending) |
-| Cellular / Modem / GPS | Partial | `remoteproc0` + `rmtfs` running with 40+ QMI services live; `ModemManager` pending |
+| Cellular / Modem / GPS | Partial | `remoteproc0` + `rmtfs` + `qrtr` live; QMI `online` RF & multi-RAT **LTE + GSM** tower/network scan verified (no SIM); `rmnet_ipa0` data / `ModemManager` pending |
 | Other cameras / IIO sensors | Not started | Main/macro/depth/front cameras and accel/gyro/prox/ALS not yet wired |
 
 See **[MAINLINE.md](MAINLINE.md)** for full register-level checkpoints, SHA-256
