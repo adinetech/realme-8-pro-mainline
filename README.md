@@ -27,7 +27,7 @@ microSD fallback.
 | Audio (`ADSP` / `WCD9375`) | Working | `remoteproc1` running, SoundWire `card0` (`Realme-8-Pro`), PipeWire |
 | Bottom speaker (`AW88261`) | Working | `i2c0@0x35` over `TERTIARY_MI2S_RX`, PID `0x1852` patch (`0008`) |
 | Ultrawide camera (`HI846`) | Working | PM8008 + CCI0 + CAMSS + CSIPHY1; 4-lane `3264x2448` (8MP) & `1632x1224` packed 10-bit RAW |
-| Battery / charging | Working | `pm6150_chgr_minimal` (`1.8 A` ICL / `2.0 A` FCC) + `rmx3081_battery_status` `v3.2` (56-pt factory LUT, `10A` QG ADC fix `0010`) |
+| Battery / charging | Working | `pm6150_chgr_minimal` (`3.0 A` ICL/FCC, `fv_mv=4400`, JEITA) + `rmx3081_battery_status` `v3.3` (56-pt LUT, dynamic capacity learning, `10A` QG fix `0010`) + `rmx3081-batt-guard` |
 | Containers (Docker) | Working | Docker `29.1.3` with `cgroup2`, `overlay2`, full `docker0` bridge + NAT modules |
 | Haptics / Flash / RGB LED | Working | `pm6150_vib`, `pm6150l_flash`, PM6150L `rgb:status` (LPG 1/2/3) |
 | Thermals / RTC | Working | `qcom-tsens`, PMIC zones, battery thermistor ADC, `/dev/rtc0` |
@@ -46,11 +46,13 @@ rollback baselines (`Layer 3`–`Layer 13c`), camera pipeline details, and debug
   and overwrites `/compatible` to `qcom,atoll-ab*`, bypassing `qcom_tzmem_blacklist[]`
   and breaking `rmtfs_mem`, `a615_zap`, and `adsp`. Blacklisting `qcom,atoll-ab`
   and `qcom,atoll-ab-idp` unlocks GPU ZAP, Wi-Fi, ADSP audio, and modem simultaneously.
-- **Factory-profile fuel gauge (`v3.2`) & `10A` QG ADC fix (`0010`):** Reads
+- **Factory-profile fuel gauge (`v3.3`), `10A` QG ADC fix (`0010`) & battery guard:** Reads
   PM6150 `PERPH_SUBTYPE (0x4805 = 0x04, QG_ADC_IBAT_10A)` for true `305.176 µA/LSB`
-  current scaling (fixing `2×` under-reporting), uses the exact `RMX3081` (`206B1`)
-  56-point OCV LUT, rejects stale `VOLTAGE_OCV`, uses true `R_int = 95 mΩ`, and
-  time-gates rest OCV drift correction.
+  current scaling, uses the `RMX3081` (`206B1`) 56-point OCV LUT with true
+  `R_int = 95 mΩ`, dynamically auto-learns aged cell capacity on `≤ 20% → 100%`
+  cycles (`4.40 V` float / `<100 mA` Full, `3.20 V` `0%`), blocks upward OCV
+  climbs while discharging, and pairs with `tools/rmx3081-batt-guard` (`3.30 V`
+  warn / `3.20 V` clean shutdown / `3.00 V` hard cutoff).
 - **USB-C `5 W` source cap (`Layer 13c`):** Caps Type-C source output to `5 V / 1.0 A`
   (`source-pdos = 0x26019064`, `OTG_CURRENT_LIMIT_CFG = 0x01`) to avoid boost brownouts
   on aged cells, paired with `tools/99-rmx3081-usb0.rules` for instant RNDIS SSH recovery.
@@ -102,9 +104,9 @@ same check runs on GitHub Actions for every push and PR.
 | :--- | :--- |
 | `mainline/dts/` | Canonical board DTS (`sm7125-realme-rmx3081.dts`) and downstream ABL stubs |
 | `mainline/patches/` | Unified kernel patch series (`0001`–`0010`) — see [`mainline/patches/README.md`](mainline/patches/README.md) |
-| `mainline/modules/` | Out-of-tree `pm6150_chgr_minimal` (vendored GPL-2.0) and `rmx3081_battery_status` (`v3.2`) |
+| `mainline/modules/` | Out-of-tree `pm6150_chgr_minimal` (`fv_mv`, JEITA) and `rmx3081_battery_status` (`v3.3`, dynamic learning) |
 | `mainline/build_*.sh` | Kernel, DTB, initramfs, and rootfs build scripts |
-| `tools/` | Runtime helpers, `99-rmx3081-usb0.rules`, `hi846_raw2png.py`, login1 backlight shim, `check-repo.sh` |
+| `tools/` | Runtime helpers, `99-rmx3081-usb0.rules`, `rmx3081-batt-guard`, `hi846_raw2png.py`, login1 shim, `check-repo.sh` |
 | `build/` | Mainline AVB signing tools (`avbtool.py`, `generate_testkey.sh`) |
 
 Large images, firmware blobs, backups, kernel trees, keys, and local handoff

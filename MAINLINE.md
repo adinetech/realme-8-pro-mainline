@@ -18,7 +18,7 @@ Mainline Linux `6.14.7-sm7125+` bring-up on **Realme 8 Pro** (`RMX3081`, Snapdra
 | **USB (`dwc3` + `pm6150_typec`)** | Working (Layer 13c 5 W source cap) | USB RNDIS SSH (`tools/99-rmx3081-usb0.rules` restores `172.16.42.1/24` on `host -> device` switches), `pm6150_typec` + `pm6150_vbus` (`sink` `5 V / 3.0 A`, `source` capped at `5 V / 1.0 A` / `5 W`, `OTG_CURRENT_LIMIT_CFG = 0x01`), OTG Host/HID/Storage (`=y`); `~2.3 W` sustained fallback USB power-out verified through dock |
 | **Bluetooth** | Working (BT-fix test image) | `wcn399x`, `hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y`; stable placeholder BD_ADDR `02:00:00:00:00:01`; `mainline/patches/0006-bluetooth-hci-qca-reset-ibs-state-on-power-off.patch` fixes stale WCN3990 IBS state, and BLE scan/GATT plus BR/EDR PAN are verified on `out/mainline-6.14.7-layer9-btfix.img` |
 | **Ultrawide camera (`HI846`)** | Working (Layer 8 image) | PM8008 camera power + CCI0 master 1 + CAMSS/CSIPHY1; `hi846` probes `0x0846`; 4-lane `288 MHz` `3264x2448` and `1632x1224` packed 10-bit RAW frames are captured through VFE0 RDI0 |
-| **Battery** | Working (fuel gauge `v3.2` + `0010` `10A` QG fix) | `qcom_qg` + sane `batt_therm` + `0010` (`PERPH_SUBTYPE 0x4805 = 0x04` → `305.176 µA/LSB`); `pm6150_chgr_minimal` auto-loads at boot (`1800/2000 mA`, float `0x1070 = 0x4b` ≈ `4.35 V`); `rmx3081_battery_status` `v3.2` uses the exact RMX3081 (`206B1`) 56-point `pc-temp-v1-lut`, true `R_int = 95 mΩ`, and time-gated rest correction |
+| **Battery** | Working (fuel gauge `v3.3` + `0010` `10A` QG fix + guard) | `qcom_qg` + sane `batt_therm` + `0010` (`PERPH_SUBTYPE 0x4805 = 0x04` → `305.176 µA/LSB`); `pm6150_chgr_minimal` (`fv_mv=4400`, JEITA, reads `rmx3081_battery/capacity`); `rmx3081_battery_status` `v3.3` (56-pt LUT, true `R_int = 95 mΩ`, dynamic capacity learning, monotonic rest correction, `4.40 V/<100 mA` Full, `3.20 V` 0%); `tools/rmx3081-batt-guard` (`3.30/3.20/3.00 V` protection) |
 | **USB Wi-Fi (`MT7601U`)** | Auto-connect configured (Layer 9 image) | `CONFIG_MT7601U=y` supports `148f:7601`; persistent `mt7601u.bin`, `wpa_supplicant`, `iw`, `udhcpc`, and `rmx3081-wifi-up` verified on active/fallback rootfs; `rmx3081-wifi-watch` invokes the helper on boot/hotplug when `wlan0` has no IPv4; adapter association awaits physical USB-host connection |
 | **USB Ethernet (`AX88179`)** | Auto-DHCP configured (Layer 9 image) | `CONFIG_USB_NET_AX88179_178A=y`; `ax88179_178a` registered after reboot; `rmx3081-wifi-watch` brings an ASIX `eth0` up with `udhcpc` on boot/hotplug; physical link test pending |
 | **Wi-Fi (`WCN3990`)** | Working (auto-connect on boot) | `ath10k_snoc` (`WCN3990 hw1.0`, `WLAN.HL.3.2.2`) brings up `wlan0` (~8.9 s), scans 2.4 GHz + 5 GHz, and auto-connects via `NetworkManager` / `wpa_supplicant` (`wifi.powersave = 2`) once `qcom_tzmem` SHM Bridge is disabled and `tqftpserv` (`/tmp`) + `rmtfs` start before `remoteproc0`. `persist` lacks `wlan_mac.bin`, so `permaddr` randomizes on each boot unless pinned via `NetworkManager` `cloned-mac-address` |
@@ -79,7 +79,7 @@ python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --
 
 The charger driver is an out-of-tree module from [asidko/pm6150-charger-mainline](https://github.com/asidko/pm6150-charger-mainline) (GPL-2.0). Its unmodified v0.4 source is vendored in `mainline/modules/pm6150_chgr_minimal/` with the upstream license and author credit preserved. `mainline/build_layer2.sh` builds it out-of-tree against the target kernel, places it in the initramfs, and `/init` loads it with `enable_writes=1 reassert_period_ms=1000 term_capacity=100` before USB/userspace startup.
 
-### Battery status integration (`v3.2`)
+### Battery status integration (`v3.3`)
 
 `mainline/modules/rmx3081_battery_status/` implements a factory-calibrated
 coulomb-counter fuel gauge and UPower battery status shim on top of `qcom_qg`'s
@@ -97,31 +97,31 @@ raw ADC telemetry:
 * **Stale `VOLTAGE_OCV` guard:** On PM6150 `qgauge@4800`, `VOLTAGE_OCV` can
   return a stale `3702800 uV` entry (matching `pc-temp-v2-lut` at `14.0%, 10 °C`)
   despite live cell registers (`0x4870`, `0x4880`, `0x4890–0x489e`, `0x48c0`)
-  reading `4.16–4.36 V`. `v3.2` defaults to `use_pon_ocv=N` and rejects any
+  reading `4.16–4.36 V`. `v3.3` defaults to `use_pon_ocv=N` and rejects any
   `VOLTAGE_OCV` differing by more than `150 mV` from live IR-compensated
   `(V_now, I_now)`.
 * **Live-measured DC `R_int`:** Validated across three independent tests
   (discharge step, 6-point `0/1/2/4/8`-core linear fit `R² = 0.988`, and
   charge-vs-discharge swing); with true `10A` ADC current scaling, true DC
   internal resistance is **`95 mΩ`** (`batt_r_int_mohm = 95`).
-* **Time-gated rest correction & live `CURRENT_NOW`:** Integrates live
-  `CURRENT_NOW` over `ktime_get_boottime_ns()` deltas with sub-µAh remainder
-  tracking, and rate-limits rest OCV drift correction (`|I| < 250 mA`) to once
-  every `10 s` so brief unplugs cannot jump SOC rapidly.
-* **Taper / float voltage & hardware protections:** PM6150 SMB5
-  `FLOAT_VOLTAGE_CFG (0x1070) = 0x4b` (`3600 + 75 × 10 = 4350 mV`, `~4.365 V`
-  sensed at `qcom_qg`), tapering naturally around `~90–92%` of the `4.45 V`
-  cell. Full-charge taper pull uses `FULL_TAPER_UV = 4410000` and
-  `FULL_TAPER_UA = 150000`.
-* **Module parameters:** `qg_current_sign` (`-1`), `batt_r_int_mohm` (`190`),
-  `full_uah_override` (`0` = auto), `seed_capacity_pct` (`-1` = auto),
-  `use_pon_ocv` (`N`), and `tcpm_psy_name`.
-* **Reboot-persistence caveat:** If a userspace helper saves `capacity` for
-  `seed_capacity_pct`, it must run only on `shutdown.target` (or guard on
-  module `version == 3.*`) so it never captures the earlier initramfs `v2.0`
-  boot seed before `v3.1` loads.
-* **Known follow-up:** `pm6150_chgr_minimal.c` currently reads raw
-  `qcom_qg/capacity` for `term_capacity`, which jumps upward while charging.
+* **Dynamic capacity auto-learning & monotonic rest correction:** Tracks full
+  charge cycles starting at `≤ 20%` and reaching full taper (`≥ 4.39 V`,
+  `<100 mA`) to automatically learn and refine `learned_full_uah` (clamped
+  `50–105%` of design, 75/25 EMA) as the battery ages — no hardcoded per-device
+  capacity needed. Rest OCV drift correction (`|I| < 250 mA`) is rate-limited
+  to once every `10 s` and strictly monotonic (never pulls SOC upward while
+  discharging or downward while charging).
+* **Float voltage, `0%` cutoff & low-battery guard:** `pm6150_chgr_minimal`
+  adds a clamped `fv_mv` override (`3600..4440 mV`, e.g. `fv_mv=4400` →
+  `FLOAT_VOLTAGE_CFG 0x1070 = 0x50`) and reads calibrated
+  `rmx3081_battery/capacity` for `term_capacity`. `rmx3081_battery_status`
+  converges to `100% Full` below `100 mA` at `4.40 V` float and clamps to `0%`
+  at `3.20 V` while discharging, paired with `tools/rmx3081-batt-guard`
+  (`3.30 V` warning, `3.20 V` clean `poweroff`, `3.00 V` hard emergency cutoff).
+* **Module parameters:** `qg_current_sign` (`-1`, or `-2` on unpatched `10A` QG
+  kernels), `batt_r_int_mohm` (`95`), `learned_full_uah` (`0` = auto/learned),
+  `auto_learn` (`Y`), `full_uah_override` (`0` = auto), `seed_capacity_pct`
+  (`-1` = auto), `use_pon_ocv` (`N`), and `tcpm_psy_name`.
 
 The companion `mainline/patches/0001-power-supply-qcom_qg-expose-scope-device.patch` (upstream-credited) marks `qcom_qg` as `scope=Device`. `mainline/build_layer2.sh` applies it idempotently before the kernel build, so UPower treats the synthetic `rmx3081_battery` as the system battery while the raw gauge remains available for diagnostics and the charger module.
 

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# RMX3081 low-battery protection guard (matches stock 206B1 Android thresholds):
+#   - <= 3.30 V while Discharging (15 s): low-battery warning (resets >= 3.45 V)
+#   - <= 3.20 V while Discharging (20 s): 0% cutoff -> save SOC & clean poweroff
+#   - <= 3.00 V while Discharging (5 s):  hard emergency poweroff
+set -u
+
+PSY=${RMX3081_BATT_PSY:-/sys/class/power_supply/rmx3081_battery}
+WARN_UV=3300000
+WARN_RESET_UV=3450000
+CUTOFF_UV=3200000
+HARD_UV=3000000
+POLL_S=5
+
+warned=0
+low_ticks=0
+cutoff_ticks=0
+
+log_msg() {
+  local level="$1"
+  shift
+  logger -t rmx3081-batt-guard -p "daemon.${level}" "$*" 2>/dev/null || true
+  echo "<4>rmx3081-batt-guard: $*" > /dev/kmsg 2>/dev/null || true
+}
+
+while true; do
+  status=$(cat "$PSY/status" 2>/dev/null || echo Unknown)
+  v_uv=$(cat "$PSY/voltage_now" 2>/dev/null || echo 0)
+  cap=$(cat "$PSY/capacity" 2>/dev/null || echo -1)
+
+  if [ "$status" = "Discharging" ] && [ "$v_uv" -gt 2000000 ]; then
+    if [ "$v_uv" -le "$HARD_UV" ]; then
+      log_msg crit "HARD CUTOFF (${v_uv} uV <= 3.00 V, cap=${cap}%) — syncing and forcing poweroff"
+      /usr/local/bin/rmx3081-batt-save 2>/dev/null || true
+      sync
+      systemctl poweroff --force
+      exit 0
+    fi
+
+    if [ "$v_uv" -le "$CUTOFF_UV" ]; then
+      cutoff_ticks=$((cutoff_ticks + 1))
+      if [ "$cutoff_ticks" -ge 4 ]; then
+        log_msg crit "0% CUTOFF (${v_uv} uV <= 3.20 V for 20 s, cap=${cap}%) — saving state & clean poweroff"
+        wall "RMX3081 battery at 0% (3.20 V cutoff) — powering off cleanly now." 2>/dev/null || true
+        /usr/local/bin/rmx3081-batt-save 2>/dev/null || true
+        sync
+        systemctl poweroff
+        exit 0
+      fi
+    else
+      cutoff_ticks=0
+    fi
+
+    if [ "$v_uv" -le "$WARN_UV" ]; then
+      low_ticks=$((low_ticks + 1))
+      if [ "$low_ticks" -ge 3 ] && [ "$warned" -eq 0 ]; then
+        warned=1
+        log_msg warning "LOW BATTERY (${v_uv} uV <= 3.30 V, cap=${cap}%) — plug in charger soon"
+        wall "RMX3081 LOW BATTERY (${cap}%, $((v_uv / 1000)) mV <= 3.30 V) — plug in charger soon." 2>/dev/null || true
+      fi
+    else
+      low_ticks=0
+      if [ "$v_uv" -ge "$WARN_RESET_UV" ]; then
+        warned=0
+      fi
+    fi
+  else
+    low_ticks=0
+    cutoff_ticks=0
+    if [ "$v_uv" -ge "$WARN_RESET_UV" ]; then
+      warned=0
+    fi
+  fi
+
+  sleep "$POLL_S"
+done

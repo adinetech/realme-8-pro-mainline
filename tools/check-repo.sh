@@ -11,6 +11,7 @@ SHELL_FILES=(
   build/*.sh
   mainline/*.sh
   tools/*.sh
+  tools/rmx3081-batt-guard
   tools/rmx3081-cam-boot-hook
   tools/rmx3081-cam-snap
   tools/rmx3081-iw
