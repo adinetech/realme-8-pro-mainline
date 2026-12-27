@@ -1,0 +1,73 @@
+From: adinetech <adinevikas925@gmail.com>
+Date: Sun, 27 Dec 2026 22:30:00 +0530
+Subject: [PATCH 15/15] wifi: ath10k: set the PMF peer flag on WCN3990
+
+ath10k currently sets the WMI peer PMF flag in ath10k_peer_assoc_h_crypto()
+only when the firmware metadata advertises ATH10K_FW_FEATURE_MFP_SUPPORT.
+However, upstream linux-firmware's WCN3990 hw1.0 firmware-5.bin omits the
+MFP feature bit (0x40 0x00 0x0c instead of 0x40 0x10 0x0c), even though
+WCN3990 HL firmware supports PMF/MFP.
+
+When associating to a WPA3-SAE or PMF-enabled AP without WMI_TLV_PEER_PMF
+set, WCN3990 firmware repeatedly fails per-TID ADDBA negotiation
+(blockack.c: "ADDBA Req dropped WEP:%d MFP_SUPPORT:%d"), causing a
+deterministic 3 x ~102 ms TX stall every ~1.0 s on AC_BE/AC_VO and ~1.16 s
+TX freezes on AC_VI, as well as severe hangs when Wi-Fi power-save is
+enabled.
+
+Add a peer_pmf_support hw_params flag and enable it for WCN3990 hw1.0 so
+ath10k always passes ar->wmi.peer_flags->pmf when sta->mfp is negotiated,
+matching the upstream WCN3990 PMF fix without requiring a modified
+firmware-5.bin.
+
+Fixes: 90eceb3b5fb0 ("ath10k: set peer MFP flag in peer assoc command")
+Signed-off-by: adinetech <adinevikas925@gmail.com>
+---
+ drivers/net/wireless/ath/ath10k/core.c | 1 +
+ drivers/net/wireless/ath/ath10k/hw.h   | 3 +++
+ drivers/net/wireless/ath/ath10k/mac.c  | 6 ++++--
+ 3 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath10k/core.c b/drivers/net/wireless/ath/ath10k/core.c
+--- a/drivers/net/wireless/ath/ath10k/core.c
++++ b/drivers/net/wireless/ath/ath10k/core.c
+@@ -745,6 +745,7 @@ static const struct ath10k_hw_params ath10k_hw_params_list[] = {
+ 		.use_fw_tx_credits = false,
+ 		.delay_unmap_buffer = true,
+ 		.mcast_frame_registration = false,
++		.peer_pmf_support = true,
+ 	},
+ };
+ 
+diff --git a/drivers/net/wireless/ath/ath10k/hw.h b/drivers/net/wireless/ath/ath10k/hw.h
+--- a/drivers/net/wireless/ath/ath10k/hw.h
++++ b/drivers/net/wireless/ath/ath10k/hw.h
+@@ -634,6 +634,9 @@ struct ath10k_hw_params {
+ 
+ 	/* The hardware support multicast frame registrations */
+ 	bool mcast_frame_registration;
++
++	/* The hardware supports peer PMF flag even if firmware-5.bin omits MFP bit */
++	bool peer_pmf_support;
+ };
+ 
+ struct htt_resp;
+diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -2224,9 +2224,11 @@ static void ath10k_peer_assoc_h_crypto(struct ath10k *ar,
+ 		arg->peer_flags |= ar->wmi.peer_flags->need_gtk_2_way;
+ 	}
+ 
++	/* FIXME: WCN3990 firmware-5.bin omits ATH10K_FW_FEATURE_MFP_SUPPORT */
+ 	if (sta->mfp &&
+-	    test_bit(ATH10K_FW_FEATURE_MFP_SUPPORT,
+-		     ar->running_fw->fw_file.fw_features)) {
++	    (test_bit(ATH10K_FW_FEATURE_MFP_SUPPORT,
++		      ar->running_fw->fw_file.fw_features) ||
++	     ar->hw_params.peer_pmf_support)) {
+ 		arg->peer_flags |= ar->wmi.peer_flags->pmf;
+ 	}
+ }
+-- 
+2.54.1

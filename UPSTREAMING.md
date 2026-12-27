@@ -23,6 +23,7 @@ This repository is a **porting/build repo** targeting `sm7125-mainline/linux` (`
 | `0012-dt-bindings-power-supply-add-qcom-pm6150-charger.patch` | DT YAML schema `qcom,pm6150-charger.yaml` | **Upstreamable (with `0013`)** | Validate with `make dt_binding_check` on `linux-next`; send with `0013`–`0014` to `linux-pm` & `devicetree`. |
 | `0013-power-supply-add-qcom-pm6150-smb5-charger.patch` | In-kernel `qcom_smb5_charger` (`CONFIG_CHARGER_QCOM_SMB5`): SMB5 IRQs, DT `monitored-battery` limits, JEITA, `charge_behaviour` & `charge_control_*` AC passthrough | **Upstreamable (RFC)** | Replaces out-of-tree `pm6150_chgr_minimal`. `checkpatch.pl --strict` clean; swap handle for real-name DCO and test against `linux-next`. |
 | `0014-arm64-dts-qcom-pm6150-add-charger-usbin-adc-qg-irqs.patch` | Adds `pm6150_smb5`, USBIN ADC5 channels, and QG IRQs to `pm6150.dtsi` | **Upstreamable (with `0012`–`0013`)** | Uses label `pm6150_smb5` (avoids RMX3081 ABL `pm6150_charger` stub collision); validate with `make dtbs_check`. |
+| `0015-wifi-ath10k-set-pmf-peer-flag-on-wcn3990.patch` | Sets `WMI_TLV_PEER_PMF` on `WCN3990 hw1.0` even when `firmware-5.bin` omits `mfp` bit | **Upstream backport — DO NOT resubmit** | Fixes deterministic `3 × ~102 ms` WPA3/PMF `ADDBA` TX stalls across all WCN3990 boards (`Fixes: 90eceb3b5fb0`). Already addressed upstream in `ath-next`; kept here as a `6.14.7` backport (can optionally be PR'd to `sm7125-mainline/linux` `linux-6.14.7`). |
 
 ### `mainline/dts/` & `mainline/modules/`
 

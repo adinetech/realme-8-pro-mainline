@@ -21,6 +21,7 @@ For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 | `0012-dt-bindings-power-supply-add-qcom-pm6150-charger.patch` | Adds `qcom,pm6150-charger.yaml` DT binding schema | Upstreamable with `0013` |
 | `0013-power-supply-add-qcom-pm6150-smb5-charger.patch` | Adds DT-bound in-kernel `qcom_smb5_charger` driver (IRQs, JEITA, `charge_behaviour`, `charge_control_*` AC passthrough) | Upstreamable (`linux-pm` / `sm7125-mainline`) |
 | `0014-arm64-dts-qcom-pm6150-add-charger-usbin-adc-qg-irqs.patch` | Adds `pm6150_smb5`, USBIN ADC5 channels, and QG IRQs to `pm6150.dtsi` | Upstreamable with `0012`–`0013` |
+| `0015-wifi-ath10k-set-pmf-peer-flag-on-wcn3990.patch` | Sets `WMI_TLV_PEER_PMF` on `WCN3990` even when `firmware-5.bin` omits `mfp` bit (fixes WPA3/PMF `ADDBA` `102 ms` TX stalls) | Upstream backport (`ath-next`) |
 
 *(Former `0001-power-supply-qcom_qg-expose-scope-device.patch` was removed now
 that in-kernel `qcom_qg` owns the single canonical `SCOPE=System` battery PSY.)*
