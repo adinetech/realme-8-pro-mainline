@@ -8,7 +8,6 @@ For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 
 | File | Summary | Upstream Status |
 | :--- | :--- | :--- |
-| `0001-power-supply-qcom_qg-expose-scope-device.patch` | Sets `POWER_SUPPLY_PROP_SCOPE = Device` on `qcom_qg` | Downstream companion |
 | `0002-mfd-qcom-pm8008-allow-regulator-only-without-irq.patch` | Allows `qcom-pm8008` regulator-only probe without IRQ | Upstreamable (needs DCO) |
 | `0003-media-i2c-hi846-check-selected-mode-lane-table.patch` | Validates newly selected mode's lane table in `hi846` | Upstreamable (minor rework + DCO) |
 | `0004-media-i2c-hi846-clear-positive-pm-success.patch` | Clears positive `pm_runtime_get_if_in_use()` return | Upstreamable (best first fix) |
@@ -18,3 +17,10 @@ For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 | `0008-asoc-aw88261-support-0x1852-and-dai-ops.patch` | `aw88261` PID `0x1852`, `dai_ops`, boost/reset fixes | Upstreamable (split + DCO) |
 | `0009-drm-panel-add-samsung-ams643xy01.patch` | Samsung `AMS643XY01` OLED panel driver (Layer 12e wake fix) | Upstreamable after cleanup & binding |
 | `0010-power-supply-qcom_qg-support-10a-adc-subtype.patch` | Detects PM6150 `QG_ADC_IBAT_10A` (`0x04`) vs `5A` (`0x03`) LSB scaling | Upstreamable to `sm7125-mainline/linux` |
+| `0011-power-supply-qcom_qg-add-dt-ocv-fuel-gauge-sdam-irqs.patch` | Upgrades `qcom_qg` with standard current sign, DT `battery.yaml` OCV/R_int fuel gauge, SDAM persistence, supplier `STATUS`/charge-control forwarding, and QG IRQs | Upstreamable to `sm7125-mainline` / `linux-next` |
+| `0012-dt-bindings-power-supply-add-qcom-pm6150-charger.patch` | Adds `qcom,pm6150-charger.yaml` DT binding schema | Upstreamable with `0013` |
+| `0013-power-supply-add-qcom-pm6150-smb5-charger.patch` | Adds DT-bound in-kernel `qcom_smb5_charger` driver (IRQs, JEITA, `charge_behaviour`, `charge_control_*` AC passthrough) | Upstreamable (`linux-pm` / `sm7125-mainline`) |
+| `0014-arm64-dts-qcom-pm6150-add-charger-usbin-adc-qg-irqs.patch` | Adds `pm6150_smb5`, USBIN ADC5 channels, and QG IRQs to `pm6150.dtsi` | Upstreamable with `0012`–`0013` |
+
+*(Former `0001-power-supply-qcom_qg-expose-scope-device.patch` was removed now
+that in-kernel `qcom_qg` owns the single canonical `SCOPE=System` battery PSY.)*

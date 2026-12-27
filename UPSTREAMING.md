@@ -10,7 +10,6 @@ This repository is a **porting/build repo** targeting `sm7125-mainline/linux` (`
 
 | Patch | Change | Status | Notes / Action Needed |
 | :--- | :--- | :--- | :--- |
-| `0001-power-supply-qcom_qg-expose-scope-device.patch` | Sets `POWER_SUPPLY_PROP_SCOPE = Device` on `qcom_qg` | **Downstream companion** | Exists to avoid double-battery UI alongside out-of-tree `rmx3081_battery_status`. Do not submit standalone without an upstream design discussion. |
 | `0002-mfd-qcom-pm8008-allow-regulator-only-without-irq.patch` | Allows `qcom-pm8008` regulator-only probe without IRQ | **Upstreamable** | Clean, minimal change. Rebase onto `linux-next`, add real-name `Signed-off-by:`, check `drivers/mfd` + `linux-arm-msm`. |
 | `0003-media-i2c-hi846-check-selected-mode-lane-table.patch` | Validates newly selected mode's lane table in `hi846` | **Upstreamable (minor rework)** | Clean bugfix, but assigns `hi846->fmt` / `hi846->cur_mode` before validating; store in a local variable and assign only after the lane-table check passes. Send with `0004` to `linux-media`. |
 | `0004-media-i2c-hi846-clear-positive-pm-success.patch` | Clears positive `pm_runtime_get_if_in_use()` return in `hi846` | **Upstreamable (best first fix)** | Tiny real bugfix causing stream-on failure. For upstream review, prefer handling `ret > 0` at the `pm_runtime_get_if_in_use()` call site in `hi846_set_ctrl()` rather than inside `hi846_write_reg_16()`. Add `Fixes:` + real-name DCO, send to `linux-media`. |
@@ -20,13 +19,17 @@ This repository is a **porting/build repo** targeting `sm7125-mainline/linux` (`
 | `0008-asoc-aw88261-support-0x1852-and-dai-ops.patch` | `aw88261`: PID `0x1852`, empty `dai_ops`, skip boost wipe, soft-reset on start | **Upstreamable (split first)** | Split into focused patches (1. PID `0x1852`, 2. boost/force_set handling, 3. start reset). Upstream will likely prefer fixing the `dai->ops` NULL check inside `qcom_snd_sdw_startup()` rather than adding an empty `aw88261_dai_ops`. Add real-name DCO and send to `linux-sound` / `ASoC`. |
 | `0009-drm-panel-add-samsung-ams643xy01.patch` | Adds `samsung-ams643xy01` OLED panel driver | **Upstreamable after cleanup** | Needs commit header, real-name DCO, YAML DT binding (`Documentation/devicetree/bindings/display/panel/`), removal of unused `ams643xy01_off()` (or restoring proper DSI sleep/wake instead of the Layer 12e no-op workaround), and dropping noisy `dev_info()` calls. |
 | `0010-power-supply-qcom_qg-support-10a-adc-subtype.patch` | Reads `PERPH_SUBTYPE (0x05)` in `qcom_qg` to select `152588` (5A) vs `305176` (10A) nA/LSB | **Upstreamable (`sm7125-mainline`)** | Verified live on RMX3081 (`0x4805 = 0x04`, `QG_ADC_IBAT_10A`); fixes 2× current/mAh under-reporting on 10A PM6150 QG boards. Add real-name DCO and submit as a PR to `sm7125-mainline/linux` (where `qcom_qg.c` lives). |
+| `0011-power-supply-qcom_qg-add-dt-ocv-fuel-gauge-sdam-irqs.patch` | Standard current sign, DT `battery.yaml` multi-temp OCV/R_int fuel gauge, PMIC SDAM persistence, supplier `STATUS`/charge-control forwarding, QG IRQs | **Upstreamable (`sm7125-mainline` / `linux-next`)** | Eliminates the out-of-tree `rmx3081_battery_status` shim and former `0001` `SCOPE=Device` hack. `checkpatch.pl --strict` clean; swap handle for real name DCO before emailing upstream. |
+| `0012-dt-bindings-power-supply-add-qcom-pm6150-charger.patch` | DT YAML schema `qcom,pm6150-charger.yaml` | **Upstreamable (with `0013`)** | Validate with `make dt_binding_check` on `linux-next`; send with `0013`–`0014` to `linux-pm` & `devicetree`. |
+| `0013-power-supply-add-qcom-pm6150-smb5-charger.patch` | In-kernel `qcom_smb5_charger` (`CONFIG_CHARGER_QCOM_SMB5`): SMB5 IRQs, DT `monitored-battery` limits, JEITA, `charge_behaviour` & `charge_control_*` AC passthrough | **Upstreamable (RFC)** | Replaces out-of-tree `pm6150_chgr_minimal`. `checkpatch.pl --strict` clean; swap handle for real-name DCO and test against `linux-next`. |
+| `0014-arm64-dts-qcom-pm6150-add-charger-usbin-adc-qg-irqs.patch` | Adds `pm6150_smb5`, USBIN ADC5 channels, and QG IRQs to `pm6150.dtsi` | **Upstreamable (with `0012`–`0013`)** | Uses label `pm6150_smb5` (avoids RMX3081 ABL `pm6150_charger` stub collision); validate with `make dtbs_check`. |
 
 ### `mainline/dts/` & `mainline/modules/`
 
 - **`mainline/dts/sm7125-realme-rmx3081.dts`** — Canonical board DTS for this repo. For upstreaming, drop the `#include "abl_compat_stubs.dtsi"` line, add `realme,rmx3081` to `Documentation/devicetree/bindings/arm/qcom.yaml`, and validate with `make dt_binding_check` and `make dtbs_check` on `linux-next`.
 - **`mainline/dts/abl_compat_stubs.dtsi`** — Bootloader overlay compatibility stubs only. **Do not submit upstream.**
-- **`mainline/modules/pm6150_chgr_minimal/`** — Vendored out-of-tree charger helper (upstream source: `asidko/pm6150-charger-mainline`). **Do not submit as-is.**
-- **`mainline/modules/rmx3081_battery_status/`** — Device-specific out-of-tree fuel gauge shim (`v3.1`). Proper upstreaming would mean contributing battery profile / fuel gauge improvements directly to `qcom_qg` and standard DT battery bindings.
+- **`mainline/modules/pm6150_chgr_minimal/`** — Legacy out-of-tree charger helper kept only for Layer 13c kernels (superseded by in-kernel `0012`–`0014`). **Do not submit upstream.**
+- **`mainline/modules/rmx3081_battery_status/`** — Legacy out-of-tree fuel gauge shim kept only for Layer 13c kernels (superseded by DT `simple-battery` OCV tables + in-kernel `qcom_qg` `0010`–`0011`). **Do not submit upstream.**
 
 ---
 

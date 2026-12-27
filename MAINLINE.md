@@ -18,7 +18,7 @@ Mainline Linux `6.14.7-sm7125+` bring-up on **Realme 8 Pro** (`RMX3081`, Snapdra
 | **USB (`dwc3` + `pm6150_typec`)** | Working (Layer 13c 5 W source cap) | USB RNDIS SSH (`tools/99-rmx3081-usb0.rules` restores `172.16.42.1/24` on `host -> device` switches), `pm6150_typec` + `pm6150_vbus` (`sink` `5 V / 3.0 A`, `source` capped at `5 V / 1.0 A` / `5 W`, `OTG_CURRENT_LIMIT_CFG = 0x01`), OTG Host/HID/Storage (`=y`); `~2.3 W` sustained fallback USB power-out verified through dock |
 | **Bluetooth** | Working (BT-fix test image) | `wcn399x`, `hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y`; stable placeholder BD_ADDR `02:00:00:00:00:01`; `mainline/patches/0006-bluetooth-hci-qca-reset-ibs-state-on-power-off.patch` fixes stale WCN3990 IBS state, and BLE scan/GATT plus BR/EDR PAN are verified on `out/mainline-6.14.7-layer9-btfix.img` |
 | **Ultrawide camera (`HI846`)** | Working (Layer 8 image) | PM8008 camera power + CCI0 master 1 + CAMSS/CSIPHY1; `hi846` probes `0x0846`; 4-lane `288 MHz` `3264x2448` and `1632x1224` packed 10-bit RAW frames are captured through VFE0 RDI0 |
-| **Battery** | Working (fuel gauge `v3.3` + `0010` `10A` QG fix + guard) | `qcom_qg` + sane `batt_therm` + `0010` (`PERPH_SUBTYPE 0x4805 = 0x04` → `305.176 µA/LSB`); `pm6150_chgr_minimal` (`fv_mv=4400`, JEITA, reads `rmx3081_battery/capacity`); `rmx3081_battery_status` `v3.3` (56-pt LUT, true `R_int = 95 mΩ`, dynamic capacity learning, monotonic rest correction, `4.40 V/<100 mA` Full, `3.20 V` 0%); `tools/rmx3081-batt-guard` (`3.30/3.20/3.00 V` protection) |
+| **Battery** | Working (in-kernel `qcom_qg` + `qcom_smb5_charger`, `0010`–`0014`) | Standard DT `simple-battery` (`56`-pt × `5`-temp OCV LUT, `R_int = 95 mΩ`, `4.40 V` CC-CV, `3.0 A` FCC, `100 mA` I_term); in-kernel `qcom_qg` (`0010`–`0011`: `10A` ADC subtype, standard current sign, monotonic coulomb counting, PMIC SDAM persistence, QG IRQs) + `qcom_smb5_charger` (`0012`–`0014`: SMB5 IRQs, JEITA, `charge_behaviour` & `charge_control_*` AC passthrough); `tools/rmx3081-batt-guard` (`3.30/3.20/3.00 V`) |
 | **USB Wi-Fi (`MT7601U`)** | Auto-connect configured (Layer 9 image) | `CONFIG_MT7601U=y` supports `148f:7601`; persistent `mt7601u.bin`, `wpa_supplicant`, `iw`, `udhcpc`, and `rmx3081-wifi-up` verified on active/fallback rootfs; `rmx3081-wifi-watch` invokes the helper on boot/hotplug when `wlan0` has no IPv4; adapter association awaits physical USB-host connection |
 | **USB Ethernet (`AX88179`)** | Auto-DHCP configured (Layer 9 image) | `CONFIG_USB_NET_AX88179_178A=y`; `ax88179_178a` registered after reboot; `rmx3081-wifi-watch` brings an ASIX `eth0` up with `udhcpc` on boot/hotplug; physical link test pending |
 | **Wi-Fi (`WCN3990`)** | Working (auto-connect on boot) | `ath10k_snoc` (`WCN3990 hw1.0`, `WLAN.HL.3.2.2`) brings up `wlan0` (~8.9 s), scans 2.4 GHz + 5 GHz, and auto-connects via `NetworkManager` / `wpa_supplicant` (`wifi.powersave = 2`) once `qcom_tzmem` SHM Bridge is disabled and `tqftpserv` (`/tmp`) + `rmtfs` start before `remoteproc0`. `persist` lacks `wlan_mac.bin`, so `permaddr` randomizes on each boot unless pinned via `NetworkManager` `cloned-mac-address` |
@@ -76,10 +76,48 @@ python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --
 | **11 / 11b — WCD9375 ALSA `card0` & Fuel Gauge v2.0** | `backups/mainline-6.14.7-layer11b-audio-wcd9375-fg.img` | `a13f2242…` | Adds LPASS macros + `q6afedai`/`q6asmdai`, releases `wcd_reset_n` (`wcd_rx` `Attached`), and ships pure coulomb-counter `rmx3081_battery_status` v2.0 |
 | **12 / 12c — `AW88261` (`PID 0x1852`) bottom loudspeaker** | `backups/mainline-6.14.7-layer12c-speaker-fixed.img` | `81db0e169a3a2ebfefd789648a31ceca8554f090d3658afa68b886827de774fb` | Enables `gpi_dma0` + `i2c0@0x35` (`GPIO 111` HIGH) + `TERTIARY_MI2S_RX`; patch `0008` accepts `0x1852`, adds empty `aw88261_dai_ops`, skips `aw88261_reg_force_set()` (preserves boost regs `0x62, 0x64–0x68`), and forces soft-reset + reload on start. Audible beep-beep-beep and back-to-back fresh-boot playback verified |
 | **13c — 5 W USB source cap, `usb0` udev, FG `v3.1`** | `out/mainline-6.14.7-layer13c-usb5w.img` | `8690df86ca65dffb045a3aa58da5b3bdcb7982bf3f8e423538e4b92cc20dc201` | Caps `pm6150_vbus` (`1000 mA`, `0x1152 = 0x01`) and `source-pdos` (`0x26019064`, `5 W`); preserves `sink-pdos` (`15 W`). Pairs with `tools/99-rmx3081-usb0.rules` and `rmx3081_battery_status` v3.1 (56-pt factory LUT, `R_int = 190 mΩ`, live `CURRENT_NOW`) |
+| **14 — In-kernel `qcom_qg` + `qcom_smb5_charger` (upstream-friendly)** | `out/mainline-6.14.7-layer14-inkernel-batt.img` | `6996a945801b427b57182eaf60f725bad0d5facf57af9740a8b7cbbf533b6c63` | Replaces both out-of-tree battery/charger `.ko` modules and `0001` scope hack with DT `simple-battery` (56×5 OCV LUT, `95 mΩ`), upgraded in-kernel `qcom_qg` (`0010`–`0011`, PMIC SDAM reboot persistence verified at `t = 0.97 s`), and DT-bound `qcom_smb5_charger` (`0012`–`0014`, 9 hardware IRQs, true AC passthrough `-2.1 mA` @ `online=1`, `force-discharge` verified) |
 
-The charger driver is an out-of-tree module from [asidko/pm6150-charger-mainline](https://github.com/asidko/pm6150-charger-mainline) (GPL-2.0). Its unmodified v0.4 source is vendored in `mainline/modules/pm6150_chgr_minimal/` with the upstream license and author credit preserved. `mainline/build_layer2.sh` builds it out-of-tree against the target kernel, places it in the initramfs, and `/init` loads it with `enable_writes=1 reassert_period_ms=1000 term_capacity=100` before USB/userspace startup.
+### In-kernel battery & SMB5 charger architecture (`0010`–`0014`, upstream-friendly)
 
-### Battery status integration (`v3.3`)
+To replace the legacy out-of-tree modules (`pm6150_chgr_minimal.ko` +
+`rmx3081_battery_status.ko` + the former `0001` `SCOPE=Device` workaround), the
+entire battery and charger stack is refactored into standard in-kernel Linux
+`power_supply` drivers and Device Tree bindings:
+
+* **Standard DT `simple-battery` (`mainline/dts/sm7125-realme-rmx3081.dts`):**
+  Encodes Realme's exact `56`-point × `5`-temperature (`0/10/25/40/50 °C`)
+  `pc-temp-v1-lut` in `ocv-capacity-celsius` / `ocv-capacity-table-0..4` along
+  with `factory-internal-resistance-micro-ohms = <95000>`,
+  `charge-full-design-microamp-hours = <4505000>`,
+  `voltage-min-design-microvolt = <3200000>`,
+  `voltage-max-design-microvolt = <4450000>`,
+  `constant-charge-voltage-max-microvolt = <4400000>`,
+  `constant-charge-current-max-microamp = <3000000>`,
+  `charge-term-current-microamp = <100000>`, `operating-range-celsius = <0 50>`,
+  and `alert-celsius = <10 45>`.
+* **Upgraded in-kernel `qcom_qg` (`0010`–`0011`):** Detects PM6150
+  `PERPH_SUBTYPE (0x4805 = 0x04, QG_ADC_IBAT_10A)`, aligns `CURRENT_NOW` /
+  `CURRENT_AVG` sign to Linux `power_supply` ABI (`+` charging, `−` discharging),
+  bilinearly interpolates DT OCV tables with IR compensation, runs monotonic
+  coulomb counting with dynamic capacity learning persisted directly in
+  battery-backed PMIC SDAM (`nvram@b600`), configures hardware `VBAT_LOW` /
+  `VBAT_EMPTY` thresholds + optional QG IRQs, links to `&pm6150_smb5` via DT
+  `power-supplies`, and exposes writable `charge_control_{start,end}_threshold`
+  and `charge_behaviour` on the single canonical `SCOPE=System` battery PSY.
+* **DT-bound in-kernel `qcom_smb5_charger` (`0012`–`0014`, `CONFIG_CHARGER_QCOM_SMB5`):**
+  Binds to `pm6150_smb5: charger@1000` (distinct from ABL's `pm6150_charger`
+  stub), reads limits from `monitored-battery`, uses hardware SMB5 IRQs
+  (`usb-plugin`, `chg-state-change`, `bat-ov`, `usbin-icl-change`, `wdog-bark`),
+  optional `ADC5_USB_IN_I` / `ADC5_USB_IN_V_16` channels, software JEITA thermal
+  supervision, and implements `charge_control_end_threshold` via
+  `CHARGING_ENABLE_CMD = 0` (**true AC passthrough** powering `VPH_PWR` from
+  VBUS with `0 mA` cell wear; `force-discharge` remains available via
+  `charge_behaviour`).
+
+### Legacy Layer 13c out-of-tree battery/charger stack (historical)
+
+Prior to `0011`–`0014`, the charger driver was an out-of-tree module from [asidko/pm6150-charger-mainline](https://github.com/asidko/pm6150-charger-mainline) (GPL-2.0) kept under `mainline/modules/pm6150_chgr_minimal/` alongside `mainline/modules/rmx3081_battery_status/` (`v3.3`). Those sources remain in-tree only as legacy references for running Layer 13c images; `mainline/build_layer2.sh` now builds the in-kernel stack exclusively.
 
 `mainline/modules/rmx3081_battery_status/` implements a factory-calibrated
 coulomb-counter fuel gauge and UPower battery status shim on top of `qcom_qg`'s

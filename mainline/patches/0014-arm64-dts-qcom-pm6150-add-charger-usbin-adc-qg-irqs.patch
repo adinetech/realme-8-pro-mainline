@@ -1,0 +1,89 @@
+From 2af90be24fe910d7358a5aa30d325deb5867bac0 Mon Sep 17 00:00:00 2001
+From: adinetech <adinevikas925@gmail.com>
+Date: Sun, 27 Dec 2026 09:59:50 +0000
+Subject: [PATCH 14/14] arm64: dts: qcom: pm6150: add SMB5 charger, USBIN ADC,
+ and QG IRQs
+
+Add the PM6150 SMB5 charger peripheral node (pm6150_smb5 at 0x1000,
+disabled by default), USBIN current/voltage ADC5 channels, and hardware
+interrupts for pm6150_qgauge.
+
+Signed-off-by: adinetech <adinevikas925@gmail.com>
+---
+ arch/arm64/boot/dts/qcom/pm6150.dtsi | 46 ++++++++++++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/pm6150.dtsi b/arch/arm64/boot/dts/qcom/pm6150.dtsi
+index 0ef0212..f9e8a74 100644
+--- a/arch/arm64/boot/dts/qcom/pm6150.dtsi
++++ b/arch/arm64/boot/dts/qcom/pm6150.dtsi
+@@ -63,6 +63,29 @@
+ 			};
+ 		};
+ 
++		pm6150_smb5: charger@1000 {
++			compatible = "qcom,pm6150-charger";
++			reg = <0x1000>;
++
++			interrupts = <0x0 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
++				     <0x0 0x10 0x1 IRQ_TYPE_EDGE_RISING>,
++				     <0x0 0x12 0x2 IRQ_TYPE_EDGE_BOTH>,
++				     <0x0 0x13 0x7 IRQ_TYPE_EDGE_RISING>,
++				     <0x0 0x16 0x1 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "usb-plugin",
++					  "chg-state-change",
++					  "bat-ov",
++					  "usbin-icl-change",
++					  "wdog-bark";
++
++			io-channels = <&pm6150_adc ADC5_USB_IN_I>,
++				      <&pm6150_adc ADC5_USB_IN_V_16>;
++			io-channel-names = "usbin_i",
++					   "usbin_v";
++
++			status = "disabled";
++		};
++
+ 		pm6150_vbus: usb-vbus-regulator@1100 {
+ 			compatible = "qcom,pm6150-vbus-reg",
+ 				     "qcom,pm8150b-vbus-reg";
+@@ -131,6 +154,18 @@
+ 				label = "die_temp";
+ 			};
+ 
++			channel@7 {
++				reg = <ADC5_USB_IN_I>;
++				label = "usb_in_i";
++				qcom,pre-scaling = <1 1>;
++			};
++
++			channel@8 {
++				reg = <ADC5_USB_IN_V_16>;
++				label = "usb_in_v";
++				qcom,pre-scaling = <1 16>;
++			};
++
+ 			bat_therm@4a {
+ 				reg = <ADC5_BAT_THERM_100K_PU>;
+ 				label = "bat_therm";
+@@ -162,6 +197,17 @@
+ 			compatible = "qcom,pm6150-qg";
+ 			reg = <0x4800>;
+ 
++			interrupts = <0x0 0x48 0x0 IRQ_TYPE_EDGE_BOTH>,
++				     <0x0 0x48 0x1 IRQ_TYPE_EDGE_BOTH>,
++				     <0x0 0x48 0x2 IRQ_TYPE_EDGE_RISING>,
++				     <0x0 0x48 0x3 IRQ_TYPE_EDGE_RISING>,
++				     <0x0 0x48 0x4 IRQ_TYPE_EDGE_RISING>;
++			interrupt-names = "qg-batt-missing",
++					  "qg-vbat-low",
++					  "qg-vbat-empty",
++					  "qg-fifo-done",
++					  "qg-good-ocv";
++
+ 			io-channels = <&pm6150_adc ADC5_BAT_THERM_100K_PU>,
+ 				      <&pm6150_adc ADC5_BAT_ID_100K_PU>;
+ 			io-channel-names = "batt-therm",
+-- 
+2.54.1
+

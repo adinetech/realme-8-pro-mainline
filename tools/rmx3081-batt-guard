@@ -6,7 +6,15 @@
 #   - <= 3.00 V while Discharging (5 s):  hard emergency poweroff
 set -u
 
-PSY=${RMX3081_BATT_PSY:-/sys/class/power_supply/rmx3081_battery}
+if [ -n "${RMX3081_BATT_PSY:-}" ]; then
+  PSY="$RMX3081_BATT_PSY"
+elif [ -d /sys/class/power_supply/rmx3081_battery ]; then
+  # Legacy Layer 13c out-of-tree shim
+  PSY=/sys/class/power_supply/rmx3081_battery
+else
+  # Canonical in-kernel qcom_qg fuel gauge (Layer 14+)
+  PSY=/sys/class/power_supply/qcom_qg
+fi
 WARN_UV=3300000
 WARN_RESET_UV=3450000
 CUTOFF_UV=3200000
