@@ -1,0 +1,22 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+Copyright (C) 1989, 1991 Free Software Foundation, Inc.
+51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+Everyone is permitted to copy and distribute verbatim copies
+of this license document, but changing it is not allowed.
+
+This repository contains Linux kernel patches, device tree sources,
+out-of-tree kernel modules, and bring-up helpers for the Realme 8 Pro
+(RMX3081 / SM7125). Unless stated otherwise in an individual file's SPDX
+header or vendored subdirectory, source files are licensed under the
+GNU General Public License, version 2 (GPL-2.0-only).
+
+The canonical full text of GPL-2.0 is available at:
+https://www.gnu.org/licenses/gpl-2.0.txt
+
+Vendored components retain their original licenses and copyright notices:
+- mainline/modules/pm6150_chgr_minimal/ (GPL-2.0, asidko/pm6150-charger-mainline)
+- build/avbtool.py (Apache-2.0, Android Open Source Project)
