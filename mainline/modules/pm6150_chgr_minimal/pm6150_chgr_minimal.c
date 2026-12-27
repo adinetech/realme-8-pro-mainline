@@ -50,6 +50,10 @@
 
 #define CHARGING_ENABLE_CMD_REG     (CHGR_BASE + 0x42)  /* 0x1042 */
 #define FAST_CHARGE_CURRENT_CFG_REG (CHGR_BASE + 0x61)  /* 0x1061 */
+#define FLOAT_VOLTAGE_CFG_REG       (CHGR_BASE + 0x70)  /* 0x1070 */
+#define FV_MIN_MV                   3600
+#define FV_MAX_SAFE_MV              4440
+#define FV_MV_TO_RAW(mv)            (((mv) - FV_MIN_MV) / 10)
 
 #define USBIN_SUSPEND_BIT           BIT(0)
 #define USBIN_UV_RT_STS_BIT         BIT(2)  /* in 0x1310: USB input under-voltage */
@@ -104,6 +108,11 @@ MODULE_PARM_DESC(icl_ma, "USB input current limit in mA (default 1800)");
 static int fcc_ma = 2000;
 module_param(fcc_ma, int, 0644);
 MODULE_PARM_DESC(fcc_ma, "Battery fast-charge current target in mA (default 2000)");
+
+static int fv_mv = 0;
+module_param(fv_mv, int, 0644);
+MODULE_PARM_DESC(fv_mv,
+	"Optional float voltage override in mV (0=leave hardware default; clamped 3600..4440 mV)");
 
 static bool enable_writes = true;
 module_param(enable_writes, bool, 0644);
@@ -402,6 +411,17 @@ static int apply_charge_config(void)
 	/* 4. set battery fast-charge current — already zone-derated above */
 	rc = regmap_write(pm6150_rm, FAST_CHARGE_CURRENT_CFG_REG, fcc_raw);
 	if (rc) goto err;
+
+	/* 4b. optional float voltage override (0x1070, 3600 mV + 10 mV/step) */
+	if (fv_mv > 0) {
+		int clamped_fv = clamp(fv_mv, FV_MIN_MV, FV_MAX_SAFE_MV);
+		u8 fv_raw = FV_MV_TO_RAW(clamped_fv);
+
+		rc = regmap_write(pm6150_rm, FLOAT_VOLTAGE_CFG_REG, fv_raw);
+		if (rc) goto err;
+		pr_info("pm6150_chgr: set FLOAT_VOLTAGE_CFG (0x1070) = 0x%02x (%d mV)\n",
+			fv_raw, FV_MIN_MV + fv_raw * 10);
+	}
 
 	/* 5. set USBIN_MODE_CHG (high-current), clear USB51_MODE */
 	rc = regmap_update_bits(pm6150_rm, USBIN_ICL_OPTIONS_REG,
@@ -755,6 +775,24 @@ static int read_qg_int(enum power_supply_property prop, int *out)
  */
 static bool safety_suspend_active;
 
+static int read_system_capacity(int *cap)
+{
+	struct power_supply *batt;
+	union power_supply_propval v = {0};
+	int rc;
+
+	batt = power_supply_get_by_name("rmx3081_battery");
+	if (batt) {
+		rc = power_supply_get_property(batt, POWER_SUPPLY_PROP_CAPACITY, &v);
+		power_supply_put(batt);
+		if (!rc) {
+			*cap = v.intval;
+			return 0;
+		}
+	}
+	return read_qg_int(POWER_SUPPLY_PROP_CAPACITY, cap);
+}
+
 static void supervise_safety(void)
 {
 	int cap;
@@ -763,7 +801,7 @@ static void supervise_safety(void)
 	if (!enable_writes)
 		return;
 
-	if (read_qg_int(POWER_SUPPLY_PROP_CAPACITY, &cap))
+	if (read_system_capacity(&cap))
 		return;
 
 	if (safety_suspend_active) {

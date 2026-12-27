@@ -1,6 +1,6 @@
 # rmx3081_battery_status
 
-RMX3081 fuel gauge and battery status shim (`v3.2`) for mainline Linux and UPower.
+RMX3081 fuel gauge and battery status shim (`v3.3`) for mainline Linux and UPower.
 
 - Concept and status/scope architecture credit:
   <https://github.com/asidko/pm6150-charger-mainline> (`joyeuse_battery_shim`,
@@ -12,7 +12,7 @@ RMX3081 fuel gauge and battery status shim (`v3.2`) for mainline Linux and UPowe
 Mainline `qcom_qg` computes `CAPACITY` via a linear interpolation of raw
 `VOLTAGE_NOW` between `3.40 V` and `4.45 V`, which jumps whenever charging or
 load current changes, and its `VOLTAGE_OCV` property can return a stale
-`3702800 uV` value. `rmx3081_battery_status` `v3.2` builds a coulomb-counter
+`3702800 uV` value. `rmx3081_battery_status` `v3.3` builds a coulomb-counter
 fuel gauge on top of `qcom_qg`'s real hardware telemetry:
 
 - **Factory 56-point OCV profile:** Embeds the `RMX3081` (`206B1`)
@@ -28,9 +28,16 @@ fuel gauge on top of `qcom_qg`'s real hardware telemetry:
 - **Measured DC internal resistance:** Default `batt_r_int_mohm=95`
   (validated via multi-step load regression `R² = 0.988` and charge-step
   symmetry with true `QG_ADC_IBAT_10A` 305.176 µA/LSB current scaling).
-- **Time-gated rest correction & taper pull:** Applies drift correction only at
-  rest (`|I| < 250 mA`, rate-limited to once every `10 s`) and full-charge
-  taper convergence above `4.41 V` (`0 < I < 200 mA`).
+- **Time-gated monotonic rest correction, taper & empty cutoff:** Applies drift
+  correction only at rest (`|I| < 250 mA`, once every `10 s`) and never pulls
+  SOC upward while discharging (preventing post-unplug climbs) or downward while
+  charging. Converges to `100% Full` above `4.39 V` (`<100 mA` taper) and clamps
+  to `0%` at `3.20 V` while discharging (matching stock `qcom,vbatt-cutoff-mv`).
+- **Dynamic capacity auto-learning (`auto_learn=Y`):** Automatically measures
+  and refines aged cell capacity (clamped `50–105%` of design, 75/25 EMA) on
+  qualifying charge cycles starting at `≤ 20%` and finishing at full taper. No
+  hardcoded per-device capacity is required; userspace can persist
+  `learned_full_uah` across reboots.
 - **UPower status synthesis:** Normalizes current sign to kernel convention
   (`positive = charging`) and derives `STATUS` from Type-C `ONLINE` plus
   hysteresis.
@@ -45,8 +52,12 @@ keeps UPower from treating the raw gauge as a second system battery.
   to kernel convention (`positive = charging`). Pass `-2` on unpatched `qcom_qg`
   kernels lacking `0010` (`QG_ADC_IBAT_10A` 2× scaling).
 - `batt_r_int_mohm` (default `95`): battery DC internal resistance in `mΩ`.
-- `full_uah_override` (default `0`): optional aged full-charge capacity at
-  `25 °C` in `µAh` (`0` = auto from `qcom_qg` / `4505000`).
+- `learned_full_uah` (default `0`): persisted learned capacity at `25 °C` in
+  `µAh` (`0` = factory `4505000`; automatically refined by `auto_learn`).
+- `auto_learn` (default `Y`): dynamically learn aged cell capacity on full
+  charge cycles starting `≤ 20%`.
+- `full_uah_override` (default `0`): optional fixed capacity lock at `25 °C` in
+  `µAh` (`0` = auto/learned; non-zero disables `auto_learn`).
 - `seed_capacity_pct` (default `-1`): optional initial SOC seed (`0..100`) for
   userspace reboot restore (`-1` = auto from IR-compensated OCV).
 - `use_pon_ocv` (default `N`): allow `VOLTAGE_OCV` seeding when within `150 mV`

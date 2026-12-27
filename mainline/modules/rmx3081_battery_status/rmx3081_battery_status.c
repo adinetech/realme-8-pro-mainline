@@ -45,8 +45,12 @@
 #define DEFAULT_DESIGN_UAH      4505000LL
 #define DEFAULT_TEMP_DC         250
 #define REST_CURRENT_UA         250000
-#define FULL_TAPER_UV           4410000
-#define FULL_TAPER_UA           200000
+#define FULL_TAPER_UV           4390000
+#define FULL_TAPER_UA           100000
+#define EMPTY_CUTOFF_UV         3200000
+#define LEARN_START_MAX_BP      2000    /* start capacity learning if <= 20.0% */
+#define LEARN_MIN_FULL_UAH      2250000LL /* 50% of design floor */
+#define LEARN_MAX_FULL_UAH      4730000LL /* 105% of design ceiling */
 #define OCV_SEED_MAX_ERR_UV     150000
 #define OCV_MAX_STEP_DENOM      50
 #define OCV_DRIFT_INTERVAL_NS   (10ULL * NSEC_PER_SEC)
@@ -148,8 +152,19 @@ MODULE_PARM_DESC(batt_r_int_mohm,
 static int full_uah_override = 0;
 module_param(full_uah_override, int, 0644);
 MODULE_PARM_DESC(full_uah_override,
-	"Optional aged full-charge capacity override at 25 C in uAh "
-	"(0=auto from qcom_qg/4505000, e.g. 4000000 for 4000 mAh).");
+	"Optional fixed full-charge capacity lock at 25 C in uAh "
+	"(0=auto/learned; setting non-zero disables auto_learn).");
+
+static int learned_full_uah = 0;
+module_param(learned_full_uah, int, 0644);
+MODULE_PARM_DESC(learned_full_uah,
+	"Persisted learned full-charge capacity at 25 C in uAh "
+	"(0=factory 4505000; refined automatically by auto_learn).");
+
+static bool auto_learn = true;
+module_param(auto_learn, bool, 0644);
+MODULE_PARM_DESC(auto_learn,
+	"Automatically learn aged capacity on full charge cycles starting <= 20% (default true).");
 
 static int seed_capacity_pct = -1;
 module_param(seed_capacity_pct, int, 0644);
@@ -193,6 +208,9 @@ static s64 fg_charge_uah;
 static s64 fg_rem_ua_ms;
 static u64 fg_last_ns;
 static u64 fg_last_ocv_ns;
+static bool fg_learn_active;
+static int fg_learn_start_bp;
+static s64 fg_learn_delta_uah;
 static int fg_last_seed_uv;
 static int fg_last_seed_temp_dc;
 static const char *fg_seed_src = "none";
@@ -338,8 +356,12 @@ static int fg_init_locked(void)
 	int v_ref, i_ref, v_ocv_est, seed_uv, soc_bp;
 	bool have_est = false;
 
-	if (!read_prop(QG_NAME, POWER_SUPPLY_PROP_CHARGE_FULL, &full) &&
-	    full.intval >= 1000000 && full.intval <= 8000000)
+	if (learned_full_uah >= LEARN_MIN_FULL_UAH &&
+	    learned_full_uah <= LEARN_MAX_FULL_UAH)
+		fg_base_full_uah = learned_full_uah;
+	else if (!read_prop(QG_NAME, POWER_SUPPLY_PROP_CHARGE_FULL, &full) &&
+		 full.intval >= LEARN_MIN_FULL_UAH &&
+		 full.intval <= LEARN_MAX_FULL_UAH)
 		fg_base_full_uah = full.intval;
 	else
 		fg_base_full_uah = DEFAULT_DESIGN_UAH;
@@ -393,13 +415,16 @@ static int fg_init_locked(void)
 	fg_rem_ua_ms = 0;
 	fg_last_ns = ktime_get_boottime_ns();
 	fg_last_ocv_ns = fg_last_ns;
+	fg_learn_active = false;
+	fg_learn_start_bp = 0;
+	fg_learn_delta_uah = 0;
 	fg_last_seed_uv = seed_uv;
 	fg_last_seed_temp_dc = temp_dc;
 	fg_initialized = true;
 
-	pr_info("rmx3081_battery_status: v3.2 seeded via %s from %d uV @ %d.%d C (R_int=%d mOhm) -> %d.%02d%% (%lld / %lld uAh)\n",
+	pr_info("rmx3081_battery_status: v3.3 seeded via %s from %d uV @ %d.%d C (R_int=%d mOhm, base_full=%lld uAh) -> %d.%02d%% (%lld / %lld uAh)\n",
 		fg_seed_src, seed_uv, temp_dc / 10, abs(temp_dc % 10),
-		batt_r_int_mohm, soc_bp / 100, soc_bp % 100,
+		batt_r_int_mohm, fg_base_full_uah, soc_bp / 100, soc_bp % 100,
 		fg_charge_uah, fg_full_uah);
 	return 0;
 }
@@ -445,6 +470,29 @@ static void fg_update_locked(void)
 	fg_rem_ua_ms = total_ua_ms - delta_uah * 3600000LL;
 	fg_charge_uah += delta_uah;
 
+	/* Track qualifying charge cycles (starting <= 20%) for dynamic capacity learning */
+	if (auto_learn && full_uah_override == 0 && fg_full_uah > 0) {
+		int cur_bp = (int)div64_s64(fg_charge_uah * 10000LL, fg_full_uah);
+
+		if (!fg_learn_active && i_now_ua > CHG_ENTER_UA &&
+		    cur_bp <= LEARN_START_MAX_BP) {
+			fg_learn_active = true;
+			fg_learn_start_bp = max(cur_bp, 0);
+			fg_learn_delta_uah = 0;
+			pr_info("rmx3081_battery_status: capacity learning started at %d.%02d%%\n",
+				fg_learn_start_bp / 100, fg_learn_start_bp % 100);
+		}
+		if (fg_learn_active) {
+			fg_learn_delta_uah += delta_uah;
+			if (fg_learn_delta_uah < -50000LL) {
+				/* Aborted/discharged below start point; reset */
+				fg_learn_active = false;
+			}
+		}
+	} else {
+		fg_learn_active = false;
+	}
+
 	/* Gentle IR-compensated OCV drift correction with paired live (V_now, I_now) */
 	if (!read_prop(QG_NAME, POWER_SUPPLY_PROP_VOLTAGE_NOW, &v_now) &&
 	    v_now.intval >= 3000000 && v_now.intval <= 4600000) {
@@ -456,16 +504,51 @@ static void fg_update_locked(void)
 
 		if (abs(i_now_ua) < REST_CURRENT_UA &&
 		    now_ns - fg_last_ocv_ns >= OCV_DRIFT_INTERVAL_NS) {
-			/* Time-gated near-rest OCV drift correction (~2% every 10s) */
-			fg_charge_uah += div64_s64(err_uah, OCV_MAX_STEP_DENOM);
+			/*
+			 * Time-gated near-rest OCV drift correction (~2% every 10s).
+			 * Never pull SOC upward while discharging (avoids post-unplug
+			 * polarization climbs) or downward while charging.
+			 */
+			if ((i_now_ua < 0 && err_uah < 0) ||
+			    (i_now_ua > 0 && err_uah > 0) ||
+			    i_now_ua == 0) {
+				fg_charge_uah += div64_s64(err_uah, OCV_MAX_STEP_DENOM);
+			}
 			fg_last_ocv_ns = now_ns;
 		}
 
-		/* Full-charge taper convergence (Realme real 100% = 4.44 V) */
+		/* Full-charge taper convergence (4.40 V float, <100 mA -> 100% Full) */
 		if (v_now.intval >= FULL_TAPER_UV &&
 		    i_now_ua > 0 && i_now_ua < FULL_TAPER_UA) {
+			if (fg_learn_active && fg_learn_delta_uah > 0 &&
+			    fg_learn_start_bp <= LEARN_START_MAX_BP) {
+				s64 span_bp = 10000LL - fg_learn_start_bp;
+				s64 implied_uah = div64_s64(fg_learn_delta_uah * 10000LL,
+							    span_bp);
+				s64 prev_base = fg_base_full_uah;
+
+				implied_uah = clamp(implied_uah,
+						    LEARN_MIN_FULL_UAH,
+						    LEARN_MAX_FULL_UAH);
+				if (learned_full_uah == 0)
+					fg_base_full_uah = implied_uah;
+				else
+					fg_base_full_uah = div64_s64(prev_base * 3 + implied_uah, 4);
+
+				learned_full_uah = (int)fg_base_full_uah;
+				fg_full_uah = effective_full_uah_at_temp(temp_dc);
+				fg_learn_active = false;
+				pr_info("rmx3081_battery_status: learned capacity %lld uAh (cycle +%lld uAh from %d.%02d%%, implied %lld uAh)\n",
+					fg_base_full_uah, fg_learn_delta_uah,
+					fg_learn_start_bp / 100, fg_learn_start_bp % 100,
+					implied_uah);
+			}
 			fg_charge_uah += div64_s64(fg_full_uah - fg_charge_uah, 10);
 		}
+
+		/* Empty cutoff (matches stock Android qcom,vbatt-cutoff-mv = 3200 mV) */
+		if (i_now_ua < 0 && v_now.intval <= EMPTY_CUTOFF_UV)
+			fg_charge_uah = 0;
 	}
 
 	if (fg_charge_uah < 0)
@@ -764,5 +847,5 @@ module_exit(rmx3081_battery_status_exit);
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("RMX3081 mainline contributors; upstream concept by asidko");
 MODULE_DESCRIPTION("RMX3081 factory 56-pt OCV + coulomb-counter fuel gauge shim");
-MODULE_VERSION("3.2");
+MODULE_VERSION("3.3");
 MODULE_SOFTDEP("pre: qcom_qg tcpm");

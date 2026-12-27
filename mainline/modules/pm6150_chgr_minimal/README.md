@@ -10,14 +10,19 @@ RMX3081 Layer 4 boot image.
 - Upstream author credit is retained in the source as
   `MODULE_AUTHOR("alex / joyeuse mainline")`.
 
-The source file is unmodified from the verified upstream v0.4 driver. This
-repository only adds the build integration and boot-time loading policy.
+Based on the verified upstream v0.4 driver, with two small RMX3081 extensions:
 
-Runtime parameters used by the Layer 4 initramfs:
+- Optional `fv_mv` module parameter (default `0` = leave hardware default;
+  clamped `3600..4440 mV`) to configure `FLOAT_VOLTAGE_CFG (0x1070)` (e.g.
+  `fv_mv=4400` → `0x50` for a 50 mV longevity margin under the `4.45 V` cell
+  rating).
+- `term_capacity` reads calibrated `rmx3081_battery/capacity` first, falling
+  back to `qcom_qg/capacity` when the shim is not loaded.
+
+Runtime parameters used on RMX3081:
 
 ```
-enable_writes=1 reassert_period_ms=1000 term_capacity=100
+enable_writes=1 reassert_period_ms=1000 icl_ma=3000 fcc_ma=3000 fv_mv=4400 term_capacity=100
 ```
 
-`icl_ma` and `fcc_ma` are left at the driver defaults (`1800` and `2000` mA)
-with the driver's software JEITA protection active.
+Software JEITA protection remains active (`10/15/45/50 °C` bands).
