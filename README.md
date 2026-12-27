@@ -9,7 +9,7 @@ native **Ubuntu Server `24.04.5 LTS`** (`systemd` PID 1) on internal UFS with
 microSD fallback.
 
 - **Kernel base:** `sm7125-mainline/linux` (`linux-6.14.7`, commit `d7ab6144b`)
-- **Current golden image:** `mainline-6.14.7-layer14-inkernel-batt.img` (`SHA-256: 6996a945...c63`)
+- **Current golden image:** `mainline-6.14.7-layer14d-venus.img` (`SHA-256: f34b7d81...f6a`)
 - **Docs:** [Hardware & QHEE Notes](MAINLINE.md) · [Upstreaming Guide](UPSTREAMING.md) · [Contributing](CONTRIBUTING.md) · [License](LICENSE)
 
 ---
@@ -21,13 +21,15 @@ microSD fallback.
 | Boot / SoC / UFS | Working | Direct ABL/AVB boot, internal UFS `/dev/sda10` (`~200 MiB/s`), microSD fallback |
 | OLED display & touch | Working | Samsung `AMS643XY01` (`1080x2400`), DPU, backlight, `ft5426` touch, Layer 12e power-button wake fix |
 | GPU (Adreno 618) | Working | Freedreno (`GLES 3.2`); `a615_zap.mbn` authenticates (`a0=0`) with SHM Bridge disabled |
-| Wi-Fi (`WCN3990`) | Working | `ath10k_snoc`, auto-connect via `NetworkManager` (`2.4` / `5 GHz`), `wifi.powersave = 2` |
+| Wi-Fi (`WCN3990`) | Working | `ath10k_snoc`, auto-connect via `NetworkManager` (`2.4` / `5 GHz`), `wifi.powersave = 2`, PMF/ADDBA stall fix (`0015`) |
 | Bluetooth (`WCN399x`) | Working | `hci0` + `bluetoothd`, BLE GATT & BR/EDR PAN, `hci_qca` IBS reset fix (`0006`) |
 | USB / Type-C | Working | Dual-role Type-C (`5 V / 3 A` sink, `5 V / 1 A` `5 W` source cap), OTG host, RNDIS `usb0` hotplug udev rule |
 | Audio (`ADSP` / `WCD9375`) | Working | `remoteproc1` running, SoundWire `card0` (`Realme-8-Pro`), PipeWire |
 | Bottom speaker (`AW88261`) | Working | `i2c0@0x35` over `TERTIARY_MI2S_RX`, PID `0x1852` patch (`0008`) |
 | Ultrawide camera (`HI846`) | Working | PM8008 + CCI0 + CAMSS + CSIPHY1; 4-lane `3264x2448` (8MP) & `1632x1224` packed 10-bit RAW |
 | Battery / charging | Working | In-kernel `qcom_qg` (`0010`–`0011`: 10A ADC subtype, DT `battery.yaml` 56-pt×5-temp OCV LUT, `R_int = 95 mΩ`, SDAM persistence, QG IRQs) + `qcom_smb5_charger` (`0012`–`0014`: IRQs, JEITA, `charge_behaviour` & `charge_control_*` AC passthrough) + `rmx3081-batt-guard` |
+| Video codec (`qcom-venus`) | Working | Hardware V4L2 M2M decoder (`/dev/video12`: `H.264`, `HEVC`, `VP8`, `VP9`, `MPEG-2`) & encoder (`/dev/video13`: `H.264`, `HEVC`, `VP8`), modular load with runtime PM |
+| Power management (`cpuidle` / `s2idle`) | Working | PSCI OSI `cpuidle` (`WFI`, `cpu-sleep-0-0/1`), cluster `S0`/`S1` (CX retention) & `S2` (AOSS), `QCOM_ICC_BWMON`, `0` `sync_state()` blockers, `s2idle` suspend/resume verified |
 | Containers (Docker) | Working | Docker `29.1.3` with `cgroup2`, `overlay2`, full `docker0` bridge + NAT modules |
 | Haptics / Flash / RGB LED | Working | `pm6150_vib`, `pm6150l_flash`, PM6150L `rgb:status` (LPG 1/2/3) |
 | Thermals / RTC | Working | `qcom-tsens`, PMIC zones, battery thermistor ADC, `/dev/rtc0` |
@@ -62,6 +64,12 @@ rollback baselines (`Layer 3`–`Layer 13c`), camera pipeline details, and debug
 - **Camera & audio fixes:** `hi846` lane-table + runtime-PM bugfixes + 8MP `288 MHz`
   mode (`0003`–`0005`), `pm8008` regulator-only probe (`0002`), and `aw88261` PID `0x1852`
   smart-PA support (`0008`).
+- **Power management, Wi-Fi PMF & hardware video (`Layer 14b`–`14d`):**
+  Fixes WCN3990 PMF/ADDBA stalls in `ath10k` (`0015`), enables PSCI OSI `cpuidle`
+  and `QCOM_ICC_BWMON` with `0` `sync_state()` blockers (dropping `clk_ignore_unused`,
+  `pd_ignore_unused`, and `cpuidle.off=1`) plus verified `s2idle` suspend/resume,
+  and enables `qcom-venus` hardware decode/encode (`/dev/video12`–`13`) via post-mount
+  kernel modules with clean runtime PM suspension.
 
 ---
 
@@ -106,7 +114,7 @@ same check runs on GitHub Actions for every push and PR.
 | Path | Purpose |
 | :--- | :--- |
 | `mainline/dts/` | Canonical board DTS (`sm7125-realme-rmx3081.dts`) and downstream ABL stubs |
-| `mainline/patches/` | Unified kernel patch series (`0002`–`0014`) — see [`mainline/patches/README.md`](mainline/patches/README.md) |
+| `mainline/patches/` | Unified kernel patch series (`0002`–`0015`) — see [`mainline/patches/README.md`](mainline/patches/README.md) |
 | `mainline/modules/` | Legacy Layer 13c out-of-tree battery/charger modules (superseded by in-kernel `0010`–`0014`) |
 | `mainline/build_*.sh` | Kernel, DTB, initramfs, and rootfs build scripts |
 | `tools/` | Runtime helpers, `99-rmx3081-usb0.rules`, `rmx3081-batt-guard`, `hi846_raw2png.py`, login1 shim, `check-repo.sh` |

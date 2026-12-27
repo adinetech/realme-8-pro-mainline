@@ -1227,9 +1227,7 @@
 
 &venus {
 	firmware-name = "qcom/sm7125/realme/rmx3081/venus.mdt";
-	/* Disabled until venus firmware is bundled or module-loaded after rootfs mount,
-	 * otherwise deferred probe blocks qcom-rpmhpd and qnoc-sc7180 sync_state(). */
-	status = "disabled";
+	status = "okay";
 };
 
 #include "abl_compat_stubs.dtsi"
