@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Minimal org.freedesktop.login1 D-Bus shim for Phosh backlight control.
+
+On Alpine/custom-init setups running Phosh directly under seatd without a
+PAM/logind session, Phosh's brightness slider fails because
+org.freedesktop.login1.Session.SetBrightness on /org/freedesktop/login1/session/auto
+has no session owner. This daemon claims org.freedesktop.login1 on the system
+bus and safely forwards backlight writes to /sys/class/backlight/<name>.
+"""
+
+import os
+from gi.repository import Gio, GLib
+
+BACKLIGHT_ROOT = "/sys/class/backlight"
+
+INTROSPECTION_XML = """
+<node>
+  <interface name="org.freedesktop.login1.Session">
+    <method name="SetBrightness">
+      <arg name="subsystem" type="s" direction="in"/>
+      <arg name="name" type="s" direction="in"/>
+      <arg name="brightness" type="u" direction="in"/>
+    </method>
+  </interface>
+</node>
+"""
+
+
+def set_backlight(name: str, value: int) -> None:
+    if not name or "/" in name or ".." in name:
+        raise ValueError(f"invalid backlight name: {name!r}")
+    dev_dir = os.path.join(BACKLIGHT_ROOT, name)
+    max_path = os.path.join(dev_dir, "max_brightness")
+    cur_path = os.path.join(dev_dir, "brightness")
+    with open(max_path, "r", encoding="utf-8") as f:
+        max_val = int(f.read().strip())
+    clamped = max(1, min(int(value), max_val))
+    with open(cur_path, "w", encoding="utf-8") as f:
+        f.write(f"{clamped}\n")
+
+
+def on_method_call(conn, sender, obj_path, iface, method, params, invocation):
+    if method != "SetBrightness":
+        invocation.return_dbus_error(
+            "org.freedesktop.DBus.Error.UnknownMethod",
+            f"Unknown method: {method}",
+        )
+        return
+    subsystem, name, brightness = params.unpack()
+    if subsystem != "backlight":
+        invocation.return_dbus_error(
+            "org.freedesktop.DBus.Error.InvalidArgs",
+            f"Unsupported subsystem: {subsystem}",
+        )
+        return
+    try:
+        set_backlight(name, brightness)
+    except Exception as exc:
+        invocation.return_dbus_error(
+            "org.freedesktop.DBus.Error.Failed",
+            str(exc),
+        )
+        return
+    invocation.return_value(None)
+
+
+def on_bus_acquired(conn, name):
+    node_info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION_XML)
+    conn.register_object(
+        "/org/freedesktop/login1/session/auto",
+        node_info.interfaces[0],
+        on_method_call,
+        None,
+        None,
+    )
+
+
+def main():
+    loop = GLib.MainLoop()
+    Gio.bus_own_name(
+        Gio.BusType.SYSTEM,
+        "org.freedesktop.login1",
+        Gio.BusNameOwnerFlags.REPLACE,
+        on_bus_acquired,
+        None,
+        lambda *args: loop.quit(),
+    )
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()
