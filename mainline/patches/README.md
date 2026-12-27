@@ -17,3 +17,4 @@ For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 | `0007-firmware-qcom-tzmem-blacklist-atoll-ab-for-rmx3081.patch` | Blacklists `qcom,atoll-ab` for RMX3081 ABL `dtbo[17]` | Upstreamable (RFC + DCO) |
 | `0008-asoc-aw88261-support-0x1852-and-dai-ops.patch` | `aw88261` PID `0x1852`, `dai_ops`, boost/reset fixes | Upstreamable (split + DCO) |
 | `0009-drm-panel-add-samsung-ams643xy01.patch` | Samsung `AMS643XY01` OLED panel driver (Layer 12e wake fix) | Upstreamable after cleanup & binding |
+| `0010-power-supply-qcom_qg-support-10a-adc-subtype.patch` | Detects PM6150 `QG_ADC_IBAT_10A` (`0x04`) vs `5A` (`0x03`) LSB scaling | Upstreamable to `sm7125-mainline/linux` |
