@@ -1,0 +1,75 @@
+# Upstreaming Guide (`RMX3081` / `SM7125`)
+
+This repository is a **porting/build repo** targeting `sm7125-mainline/linux` (`6.14.7`). You do **not** send this repository's Git history to the Linux kernel — instead, each upstreamable change is rebased onto `linux-next` (or the relevant maintainer tree) and emailed as a focused plain-text patch series via `b4` or `git send-email`.
+
+> **Important (DCO rule):** The Linux kernel requires a real name and valid email in `Signed-off-by:` ([Developer Certificate of Origin](https://developercertificate.org/)). Several downstream patch files in this repo currently use placeholder group names (`RMX3081 mainline contributors`, etc.) and **must** be updated with proper author/sign-off headers before emailing upstream.
+
+## Patch Inventory & Upstream Status
+
+### `mainline/patches/` (active series applied by `mainline/build_layer2.sh`)
+
+| Patch | Change | Status | Notes / Action Needed |
+| :--- | :--- | :--- | :--- |
+| `0001-power-supply-qcom_qg-expose-scope-device.patch` | Sets `POWER_SUPPLY_PROP_SCOPE = Device` on `qcom_qg` | **Downstream companion** | Exists to avoid double-battery UI alongside out-of-tree `rmx3081_battery_status`. Do not submit standalone without an upstream design discussion. |
+| `0002-mfd-qcom-pm8008-allow-regulator-only-without-irq.patch` | Allows `qcom-pm8008` regulator-only probe without IRQ | **Upstreamable** | Clean, minimal change. Rebase onto `linux-next`, add real-name `Signed-off-by:`, check `drivers/mfd` + `linux-arm-msm`. |
+| `0003-media-i2c-hi846-check-selected-mode-lane-table.patch` | Validates newly selected mode's lane table in `hi846` | **Upstreamable (minor rework)** | Clean bugfix, but assigns `hi846->fmt` / `hi846->cur_mode` before validating; store in a local variable and assign only after the lane-table check passes. Send with `0004` to `linux-media`. |
+| `0004-media-i2c-hi846-clear-positive-pm-success.patch` | Clears positive `pm_runtime_get_if_in_use()` return in `hi846` | **Upstreamable (best first fix)** | Tiny real bugfix causing stream-on failure. For upstream review, prefer handling `ret > 0` at the `pm_runtime_get_if_in_use()` call site in `hi846_set_ctrl()` rather than inside `hi846_write_reg_16()`. Add `Fixes:` + real-name DCO, send to `linux-media`. |
+| `0005-media-i2c-hi846-add-3264x2448-8mp-mode.patch` | Adds 4-lane `3264x2448` 8MP mode to `hi846` | **Upstreamable** | Verify register table formatting & `link_freq` handling against current `linux-next` `hi846.c`. |
+| `0006-bluetooth-hci-qca-reset-ibs-state-on-power-off.patch` | Resets WCN3990 IBS state on `qca_power_shutdown()` | **Upstream backport — DO NOT resubmit** | Authored by Birk Skyum (`Fixes: 3e4be65eb82c`), adapted for `6.14.7`. Kept here only as a backport (email redacted in-tree). |
+| `0007-firmware-qcom-tzmem-blacklist-atoll-ab-for-rmx3081.patch` | Adds `qcom,atoll-ab` / `qcom,atoll-ab-idp` to `qcom_tzmem_blacklist[]` | **Upstreamable (RFC)** | Real fix for ABL `dtbo[17]` overwriting `/compatible`. Regenerate via `git format-patch` (current file has placeholder `index 1111..2222`), replace handle `adinetech` with real name for DCO, and explain the ABL overlay behavior clearly to `linux-arm-msm`. |
+| `0008-asoc-aw88261-support-0x1852-and-dai-ops.patch` | `aw88261`: PID `0x1852`, empty `dai_ops`, skip boost wipe, soft-reset on start | **Upstreamable (split first)** | Split into focused patches (1. PID `0x1852`, 2. boost/force_set handling, 3. start reset). Upstream will likely prefer fixing the `dai->ops` NULL check inside `qcom_snd_sdw_startup()` rather than adding an empty `aw88261_dai_ops`. Add real-name DCO and send to `linux-sound` / `ASoC`. |
+| `0009-drm-panel-add-samsung-ams643xy01.patch` | Adds `samsung-ams643xy01` OLED panel driver | **Upstreamable after cleanup** | Needs commit header, real-name DCO, YAML DT binding (`Documentation/devicetree/bindings/display/panel/`), removal of unused `ams643xy01_off()` (or restoring proper DSI sleep/wake instead of the Layer 12e no-op workaround), and dropping noisy `dev_info()` calls. |
+
+### `mainline/dts/` & `mainline/modules/`
+
+- **`mainline/dts/sm7125-realme-rmx3081.dts`** — Canonical board DTS for this repo. For upstreaming, drop the `#include "abl_compat_stubs.dtsi"` line, add `realme,rmx3081` to `Documentation/devicetree/bindings/arm/qcom.yaml`, and validate with `make dt_binding_check` and `make dtbs_check` on `linux-next`.
+- **`mainline/dts/abl_compat_stubs.dtsi`** — Bootloader overlay compatibility stubs only. **Do not submit upstream.**
+- **`mainline/modules/pm6150_chgr_minimal/`** — Vendored out-of-tree charger helper (upstream source: `asidko/pm6150-charger-mainline`). **Do not submit as-is.**
+- **`mainline/modules/rmx3081_battery_status/`** — Device-specific out-of-tree fuel gauge shim (`v3.1`). Proper upstreaming would mean contributing battery profile / fuel gauge improvements directly to `qcom_qg` and standard DT battery bindings.
+
+---
+
+## Step-by-Step: Submitting Your First Upstream Patch
+
+Suggested starting order: **`0004` (`hi846` PM return fix)** or **`0002` (`qcom-pm8008` regulator-only)** — both are tiny, easy to review, and clearly independent.
+
+1. **Clone `linux-next` separately** (outside this repository):
+
+   ```sh
+   git clone --depth=50 https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git
+   cd linux-next
+   git checkout -b hi846-pm-fix
+   ```
+
+2. **Apply and rework the patch onto current upstream code:**
+
+   ```sh
+   git am /path/to/realme-8-pro-mainline/mainline/patches/0004-media-i2c-hi846-clear-positive-pm-success.patch
+   # If git am rejects the patch (no index line), use `patch -p1 < ...`,
+   # fix any conflicts, then set proper author & real-name DCO sign-off:
+   git commit --amend --reset-author -s
+   ```
+
+3. **Run kernel checks & compile-test:**
+
+   ```sh
+   git format-patch -1 -o /tmp/out-patch
+   ./scripts/checkpatch.pl --strict /tmp/out-patch/0001-*.patch
+   ./scripts/get_maintainer.pl /tmp/out-patch/0001-*.patch
+   ```
+
+   For DTS or binding patches, also run:
+
+   ```sh
+   make ARCH=arm64 dt_binding_check DT_SCHEMA_FILES=...
+   make ARCH=arm64 dtbs_check DT_SCHEMA_FILES=...
+   ```
+
+4. **Send as plain-text email** (not a GitHub PR):
+   - Recommended tool: [`b4`](https://b4.docs.kernel.org/) (`b4 prep` / `b4 send`) or `git send-email`.
+   - Test by sending to yourself first with `--to=you@example.com` to confirm formatting and threading.
+   - Send to the maintainers and mailing lists listed by `./scripts/get_maintainer.pl`.
+
+5. **Iterate through review:**
+   - Track replies in your email client or on [lore.kernel.org](https://lore.kernel.org/).
+   - Address feedback, test on hardware, add `v2` (`git format-patch -v2`) with a changelog below `---`, and resend.
