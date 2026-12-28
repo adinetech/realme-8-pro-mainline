@@ -200,6 +200,26 @@ def find_pmic_tz():
     return None
 
 
+def _parse_pd_num(val):
+    digits = "".join(ch for ch in val if ch.isdigit())
+    return int(digits) if digits else 0
+
+
+def detect_pps_apdo():
+    """Return (has_pps, max_mv, max_ma) from kernel USB-PD partner source-capabilities."""
+    best_mv = 0
+    best_ma = 0
+    pattern = "/sys/class/typec/port0-partner/usb_power_delivery/source-capabilities/*:programmable_supply"
+    for apdo in glob.glob(pattern):
+        max_mv = _parse_pd_num(rd_sys(apdo + "/maximum_voltage"))
+        max_ma = _parse_pd_num(rd_sys(apdo + "/maximum_current"))
+        if max_mv >= 9000 and max_ma >= 1500:
+            if max_ma > best_ma or (max_ma == best_ma and max_mv > best_mv):
+                best_mv = max_mv
+                best_ma = max_ma
+    return (best_ma >= 1500), best_mv, best_ma
+
+
 def log_msg(msg):
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{ts}] {msg}\n"
@@ -266,11 +286,13 @@ def main():
     low_ibus_count = 0
     cv_done_latched = False
     thermal_hold = False
+    pps_unsupported_latched = False
+    pm_inhibited_by_us = False
     last_log_t = 0.0
     pps_engaged = False
 
     def stop_cp(reason, new_mode="idle"):
-        nonlocal mode, pps_engaged, low_ibus_count
+        nonlocal mode, pps_engaged, pm_inhibited_by_us, low_ibus_count
         if pps_engaged:
             try:
                 if rd_int(TCPM_DIR + "/online") == 2:
@@ -284,13 +306,15 @@ def main():
                     wr_sys(TCPM_DIR + "/online", "1")
             except OSError:
                 pass
+            pps_engaged = False
+            low_ibus_count = 0
+            log_msg(f"CP stopped ({reason}) -> restored fixed PD + PM6150 auto")
+        if pm_inhibited_by_us:
             try:
                 wr_sys(PM_DIR + "/charge_behaviour", "auto")
             except OSError:
                 pass
-            pps_engaged = False
-            low_ibus_count = 0
-            log_msg(f"CP stopped ({reason}) -> restored fixed PD + PM6150 auto")
+            pm_inhibited_by_us = False
         mode = new_mode
 
     def compute_thermal_ma(tbat_c, tdie_c):
@@ -328,7 +352,6 @@ def main():
                 pass
 
             tcpm_on = rd_int(TCPM_DIR + "/online")
-            tcpm_type = rd_sys(TCPM_DIR + "/usb_type")
             pm_on = rd_int(PM_DIR + "/online")
             qg_v = rd_int(QG_DIR + "/voltage_now") // 1000
             qg_ocv = rd_int(QG_DIR + "/voltage_ocv") // 1000
@@ -336,15 +359,16 @@ def main():
             soc = rd_int(QG_DIR + "/capacity")
             tbat_c = round(rd_int(QG_DIR + "/temp") / 10.0, 1)
             tpmic_c = round(rd_int(pmic_tz) / 1000.0, 1) if pmic_tz else -1.0
-            has_pps = "PD_PPS" in tcpm_type
+            has_pps, apdo_max_mv, apdo_max_ma = detect_pps_apdo()
 
             # Unplugged -> reset latches and stay idle
             # While CP is engaged (PM6150 inhibited), tcpm_on is authoritative.
             if tcpm_on == 0 or (not pps_engaged and pm_on == 0):
-                if pps_engaged:
+                if pps_engaged or pm_inhibited_by_us:
                     stop_cp("unplugged", "idle")
                 cv_done_latched = False
                 thermal_hold = False
+                pps_unsupported_latched = False
                 thermal_tier = 0
                 mode = "idle"
                 write_state({
@@ -390,21 +414,23 @@ def main():
 
             # If not active yet, check whether we should engage 2:1 PPS CP
             if not pps_engaged:
-                if has_pps and not cv_done_latched and not thermal_hold and soc < int(cfg["soc_exit"]) and tbat_c < float(cfg["tbat_exit_c"]):
+                if has_pps and not pps_unsupported_latched and not cv_done_latched and not thermal_hold and soc < int(cfg["soc_exit"]) and tbat_c < float(cfg["tbat_exit_c"]):
                     try:
                         # Inhibit PM6150 briefly to read resting VBAT
                         wr_sys(PM_DIR + "/charge_behaviour", "inhibit-charge")
+                        pm_inhibited_by_us = True
                         time.sleep(0.45)
                         v_rest = rd_int(QG_DIR + "/voltage_now") // 1000
                         if v_rest >= int(cfg["vbat_ffc_mv"]) - 100:
                             wr_sys(PM_DIR + "/charge_behaviour", "auto")
+                            pm_inhibited_by_us = False
                             cv_done_latched = True
                             mode = "cv_handoff"
                             log_msg(f"Resting VBAT={v_rest}mV near CV, staying on PM6150")
                         else:
                             pps_mv = ((2 * v_rest + 400) // 20) * 20
-                            pps_mv = max(7200, min(pps_mv, int(cfg["max_pps_mv"])))
-                            pps_ma = compute_thermal_ma(tbat_c, 50.0)
+                            pps_mv = max(7200, min(pps_mv, int(cfg["max_pps_mv"]), apdo_max_mv or int(cfg["max_pps_mv"])))
+                            pps_ma = min(compute_thermal_ma(tbat_c, 50.0), apdo_max_ma or int(cfg["max_pps_ma"]))
                             wr_sys(TCPM_DIR + "/online", "2")
                             pps_engaged = True
                             time.sleep(0.25)
@@ -416,9 +442,10 @@ def main():
                             cp.arm()
                             mode = "active"
                             low_ibus_count = 0
-                            log_msg(f"CP engaged: rest={v_rest}mV PPS={pps_mv}mV/{pps_ma}mA SOC={soc}% Tbat={tbat_c}C")
+                            log_msg(f"CP engaged: rest={v_rest}mV PPS={pps_mv}mV/{pps_ma}mA (APDO {apdo_max_mv}mV/{apdo_max_ma}mA) SOC={soc}% Tbat={tbat_c}C")
                     except OSError as e:
-                        log_msg(f"CP engage error: {e}")
+                        log_msg(f"CP engage error: {e} (latching non-PPS until unplug)")
+                        pps_unsupported_latched = True
                         stop_cp(f"engage_err:{e}", "idle")
                 else:
                     if cv_done_latched or soc >= int(cfg["soc_exit"]):
@@ -476,8 +503,8 @@ def main():
                 stop_cp(f"soc_exit={soc}%", "cv_handoff")
                 continue
 
-            # 2. Compute thermal-budgeted PPS current target
-            target_ma = compute_thermal_ma(tbat_c, tdie_c)
+            # 2. Compute thermal-budgeted PPS current target (bounded by partner APDO)
+            target_ma = min(compute_thermal_ma(tbat_c, tdie_c), apdo_max_ma or int(cfg["max_pps_ma"]))
             if target_ma != pps_ma:
                 pps_ma = target_ma
                 try:
