@@ -1,3 +1,13 @@
+From: Adine Vikash <hello@adinetech.com>
+Date: Fri, 26 Dec 2026 14:43:00 +0530
+Subject: [PATCH] drm/panel: add Samsung AMS643XY01 AMOLED panel driver
+
+Add a DRM MIPI-DSI video-mode panel driver for the Samsung AMS643XY01
+1080x2400@60Hz AMOLED panel used in the Realme 8 Pro (RMX3081), with
+backlight control and Layer 12e power-button wake handling.
+
+Signed-off-by: Adine Vikash <hello@adinetech.com>
+---
 diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
 index 8b67d8621..d6826e328 100644
 --- a/drivers/gpu/drm/panel/Kconfig

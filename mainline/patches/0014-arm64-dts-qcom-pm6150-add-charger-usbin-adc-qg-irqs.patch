@@ -1,5 +1,5 @@
 From 2af90be24fe910d7358a5aa30d325deb5867bac0 Mon Sep 17 00:00:00 2001
-From: adinetech <adinevikas925@gmail.com>
+From: Adine Vikash <hello@adinetech.com>
 Date: Sun, 27 Dec 2026 09:59:50 +0000
 Subject: [PATCH 14/14] arm64: dts: qcom: pm6150: add SMB5 charger, USBIN ADC,
  and QG IRQs
@@ -8,7 +8,7 @@ Add the PM6150 SMB5 charger peripheral node (pm6150_smb5 at 0x1000,
 disabled by default), USBIN current/voltage ADC5 channels, and hardware
 interrupts for pm6150_qgauge.
 
-Signed-off-by: adinetech <adinevikas925@gmail.com>
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  arch/arm64/boot/dts/qcom/pm6150.dtsi | 46 ++++++++++++++++++++++++++++
  1 file changed, 46 insertions(+)

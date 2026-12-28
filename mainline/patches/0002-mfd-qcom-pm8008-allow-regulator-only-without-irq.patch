@@ -1,4 +1,4 @@
-From: RMX3081 mainline contributors
+From: Adine Vikash <hello@adinetech.com>
 Subject: [PATCH] mfd: qcom-pm8008: allow regulator-only operation without an IRQ
 
 The RMX3081 wires the PM8008 for camera-regulator use but does not
@@ -7,7 +7,7 @@ secondary regmap, so permit probe to register just the regulator MFD
 cell when no primary IRQ is available. Boards with a wired IRQ keep
 the existing regulator, thermal and GPIO functions.
 
-Signed-off-by: RMX3081 mainline contributors
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  drivers/mfd/qcom-pm8008.c | 14 ++++++++++++++
  1 file changed, 14 insertions(+)

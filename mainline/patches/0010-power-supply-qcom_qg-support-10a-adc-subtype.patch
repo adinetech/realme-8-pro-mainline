@@ -1,5 +1,5 @@
 From 11d5b7220468c8bccb39304bfb4914157aec7986 Mon Sep 17 00:00:00 2001
-From: adinetech <adinevikas925@gmail.com>
+From: Adine Vikash <hello@adinetech.com>
 Date: Sun, 27 Dec 2026 09:59:50 +0000
 Subject: [PATCH 10/14] power: supply: qcom_qg: detect 5A vs 10A QG ADC subtype
 
@@ -14,7 +14,7 @@ devices with the 10A subtype (such as Realme 8 Pro / RMX3081, where reg
 
 Read PERPH_SUBTYPE during probe and select the matching LSB multiplier.
 
-Signed-off-by: adinetech <adinevikas925@gmail.com>
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  drivers/power/supply/qcom_qg.c | 19 ++++++++++++++++++-
  1 file changed, 18 insertions(+), 1 deletion(-)

@@ -1,27 +1,27 @@
 # Kernel Patch Series (`mainline/patches/`)
 
 Applied idempotently against `sm7125-mainline/linux` (`6.14.7`, commit
-`d7ab6144b`) by [`mainline/build_layer2.sh`](../build_layer2.sh).
+`d7ab6144b`) by [`mainline/build_boot.sh`](../build_boot.sh).
 
 For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 [UPSTREAMING.md](../../UPSTREAMING.md).
 
 | File | Summary | Upstream Status |
 | :--- | :--- | :--- |
-| `0002-mfd-qcom-pm8008-allow-regulator-only-without-irq.patch` | Allows `qcom-pm8008` regulator-only probe without IRQ | Upstreamable (needs DCO) |
-| `0003-media-i2c-hi846-check-selected-mode-lane-table.patch` | Validates newly selected mode's lane table in `hi846` | Upstreamable (minor rework + DCO) |
+| `0002-mfd-qcom-pm8008-allow-regulator-only-without-irq.patch` | Allows `qcom-pm8008` regulator-only probe without IRQ | Upstreamable |
+| `0003-media-i2c-hi846-check-selected-mode-lane-table.patch` | Validates newly selected mode's lane table in `hi846` | Upstreamable (minor rework) |
 | `0004-media-i2c-hi846-clear-positive-pm-success.patch` | Clears positive `pm_runtime_get_if_in_use()` return | Upstreamable (best first fix) |
-| `0005-media-i2c-hi846-add-3264x2448-8mp-mode.patch` | Adds 4-lane `3264x2448` 8MP mode to `hi846` | Upstreamable (needs DCO) |
+| `0005-media-i2c-hi846-add-3264x2448-8mp-mode.patch` | Adds 4-lane `3264x2448` 8MP mode to `hi846` | Upstreamable |
 | `0006-bluetooth-hci-qca-reset-ibs-state-on-power-off.patch` | Resets WCN3990 IBS state on `qca_power_shutdown()` | Upstream backport (Birk Skyum) |
-| `0007-firmware-qcom-tzmem-blacklist-atoll-ab-for-rmx3081.patch` | Blacklists `qcom,atoll-ab` for RMX3081 ABL `dtbo[17]` | Upstreamable (RFC + DCO) |
-| `0008-asoc-aw88261-support-0x1852-and-dai-ops.patch` | `aw88261` PID `0x1852`, `dai_ops`, boost/reset fixes | Upstreamable (split + DCO) |
+| `0007-firmware-qcom-tzmem-blacklist-atoll-ab-for-rmx3081.patch` | Blacklists `qcom,atoll-ab` for RMX3081 ABL `dtbo[17]` | Upstreamable (RFC) |
+| `0008-asoc-aw88261-support-0x1852-and-dai-ops.patch` | `aw88261` PID `0x1852`, `dai_ops`, boost/reset fixes | Upstreamable (split first) |
 | `0009-drm-panel-add-samsung-ams643xy01.patch` | Samsung `AMS643XY01` OLED panel driver (Layer 12e wake fix) | Upstreamable after cleanup & binding |
-| `0010-power-supply-qcom_qg-support-10a-adc-subtype.patch` | Detects PM6150 `QG_ADC_IBAT_10A` (`0x04`) vs `5A` (`0x03`) LSB scaling | Upstreamable to `sm7125-mainline/linux` |
-| `0011-power-supply-qcom_qg-add-dt-ocv-fuel-gauge-sdam-irqs.patch` | Upgrades `qcom_qg` with standard current sign, DT `battery.yaml` OCV/R_int fuel gauge, averaged S2 coulomb counting, load-scaled SDAM persistence, debounced empty cutoff, external-CP `Charging` status, and QG IRQs | Upstreamable to `sm7125-mainline` / `linux-next` |
+| `0010-power-supply-qcom_qg-support-10a-adc-subtype.patch` | Detects PM6150 `QG_ADC_IBAT_10A` (`0x04`) vs `5A` (`0x03`) LSB scaling | Submitted (`sm7125-mainline` PR #13 & #14) |
+| `0011-power-supply-qcom_qg-add-dt-ocv-fuel-gauge-sdam-irqs.patch` | Upgrades `qcom_qg` with standard current sign, DT `battery.yaml` OCV/R_int fuel gauge, averaged S2 coulomb counting, load-scaled SDAM persistence, debounced empty cutoff, external-CP `Charging` status, and QG IRQs | Upstreamable (`sm7125-mainline` / `linux-next`) |
 | `0012-dt-bindings-power-supply-add-qcom-pm6150-charger.patch` | Adds `qcom,pm6150-charger.yaml` DT binding schema | Upstreamable with `0013` |
 | `0013-power-supply-add-qcom-pm6150-smb5-charger.patch` | Adds DT-bound in-kernel `qcom_smb5_charger` driver (IRQs, JEITA, `pm6150-thermal` die throttling, `tcpm` PD ICL sync, `current_now` 5× fix, `charge_behaviour`, `charge_control_*` AC passthrough) | Upstreamable (`linux-pm` / `sm7125-mainline`) |
 | `0014-arm64-dts-qcom-pm6150-add-charger-usbin-adc-qg-irqs.patch` | Adds `pm6150_smb5`, USBIN ADC5 channels, and QG IRQs to `pm6150.dtsi` | Upstreamable with `0012`–`0013` |
-| `0015-wifi-ath10k-set-pmf-peer-flag-on-wcn3990.patch` | Sets `WMI_TLV_PEER_PMF` on `WCN3990` even when `firmware-5.bin` omits `mfp` bit (fixes WPA3/PMF `ADDBA` `102 ms` TX stalls) | Upstream backport (`ath-next`) |
+| `0015-wifi-ath10k-set-pmf-peer-flag-on-wcn3990.patch` | Sets `WMI_TLV_PEER_PMF` on `WCN3990` even when `firmware-5.bin` omits `mfp` bit (fixes WPA3/PMF `ADDBA` `102 ms` TX stalls) | Upstream backport (Shunsuke Nagashima / `ath-next`) |
 | `0016-power-supply-add-bq2597x-pd-ovp-init.patch` | Arms RMX3081 (`20711`) `5-0065` (`SC8541`) charge-pump / OVP switch in PD/QC bypass mode (`0x06=0x46`, `0x0e=0x24`, `0x0f` untouched) so native 9 V USB-PD passes through to `PM6150` | Device-specific / keep in-repo |
 | `0017-regulator-qcom-usb-vbus-add-otg-current-limit-sysfs.patch` | Exposes writable `otg_current_limit` (`500 mA` steps, clamped to DT `[min_uA, max_uA]`) and read-only `otg_enabled` sysfs attributes on `qcom-usb-vbus-regulator` for live reverse-charging throttling | Keep in-repo (custom sysfs) |
 

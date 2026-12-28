@@ -1,4 +1,4 @@
-From: adinetech <adinevikas925@gmail.com>
+From: Adine Vikash <hello@adinetech.com>
 Subject: [PATCH] regulator: qcom_usb_vbus: expose runtime otg_current_limit sysfs
 
 Add writable otg_current_limit (uA, 500 mA steps clamped to DT
@@ -7,7 +7,7 @@ qcom-usb-vbus-regulator platform device so userspace can dynamically
 throttle reverse USB-C OTG output current based on battery voltage sag
 and thermals without toggling power_role.
 
-Signed-off-by: adinetech <adinevikas925@gmail.com>
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  drivers/regulator/qcom_usb_vbus-regulator.c | 98 +++++++++++++++++++++
  1 file changed, 98 insertions(+)

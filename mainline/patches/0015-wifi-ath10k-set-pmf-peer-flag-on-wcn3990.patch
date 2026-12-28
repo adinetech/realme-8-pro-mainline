@@ -1,4 +1,4 @@
-From: adinetech <adinevikas925@gmail.com>
+From: Shunsuke Nagashima (backport for Linux 6.14.7)
 Date: Sun, 27 Dec 2026 22:30:00 +0530
 Subject: [PATCH 15/15] wifi: ath10k: set the PMF peer flag on WCN3990
 
@@ -17,11 +17,13 @@ enabled.
 
 Add a peer_pmf_support hw_params flag and enable it for WCN3990 hw1.0 so
 ath10k always passes ar->wmi.peer_flags->pmf when sta->mfp is negotiated,
-matching the upstream WCN3990 PMF fix without requiring a modified
-firmware-5.bin.
+based on Shunsuke Nagashima's upstream ath-next fix
+("wifi: ath10k: set the PMF peer flag on WCN3990"), without requiring a
+modified firmware-5.bin.
 
 Fixes: 90eceb3b5fb0 ("ath10k: set peer MFP flag in peer assoc command")
-Signed-off-by: adinetech <adinevikas925@gmail.com>
+[Adine Vikash: backported and verified on RMX3081 WCN3990 / Linux 6.14.7]
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  drivers/net/wireless/ath/ath10k/core.c | 1 +
  drivers/net/wireless/ath/ath10k/hw.h   | 3 +++

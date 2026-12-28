@@ -13,6 +13,8 @@ the next controller setup.
 Fixes: 3e4be65eb82c ("Bluetooth: hci_qca: Add poweroff support during hci down for wcn3990")
 Cc: stable@xxxxxxxxxxxxxxx
 Signed-off-by: Birk Skyum <birk.skyum@xxxxx>
+[Adine Vikash: backported to Linux 6.14.7]
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
 --- a/drivers/bluetooth/hci_qca.c
 +++ b/drivers/bluetooth/hci_qca.c

@@ -1,5 +1,5 @@
 From 0fb418dd7532b97aaad2a2e21ed1b25145a5e2f0 Mon Sep 17 00:00:00 2001
-From: adinetech <adinevikas925@gmail.com>
+From: Adine Vikash <hello@adinetech.com>
 Date: Sun, 27 Dec 2026 09:59:50 +0000
 Subject: [PATCH 12/14] dt-bindings: power: supply: add Qualcomm PM6150 SMB5
  charger
@@ -7,7 +7,7 @@ Subject: [PATCH 12/14] dt-bindings: power: supply: add Qualcomm PM6150 SMB5
 Add devicetree schema for the Switch-Mode Battery Charger 5 (SMB5)
 peripheral block found in Qualcomm PM6150 PMICs.
 
-Signed-off-by: adinetech <adinevikas925@gmail.com>
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  .../power/supply/qcom,pm6150-charger.yaml     | 93 +++++++++++++++++++
  1 file changed, 93 insertions(+)

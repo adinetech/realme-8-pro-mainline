@@ -1,11 +1,11 @@
-From: RMX3081 mainline contributors
+From: Adine Vikash <hello@adinetech.com>
 Subject: [PATCH] media: i2c: hi846: add 3264x2448 8MP 4-lane mode
 
 Add the full-resolution 3264x2448 SGBRG10 mode using the downstream
 4-lane register sequence and a 288000000 Hz link frequency. The mode
 uses frame_len 2526 and the full sensor crop.
 
-Signed-off-by: RMX3081 mainline contributors
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c

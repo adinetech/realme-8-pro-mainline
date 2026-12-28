@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
+ * Copyright (c) 2026 Adine Vikash <hello@adinetech.com>
+ *
  * rmx3081_battery_status: RMX3081 fuel gauge + battery status shim for mainline Linux.
  *
  * Concept and status/scope architecture credit:
@@ -845,7 +847,7 @@ module_init(rmx3081_battery_status_init);
 module_exit(rmx3081_battery_status_exit);
 
 MODULE_LICENSE("GPL v2");
-MODULE_AUTHOR("RMX3081 mainline contributors; upstream concept by asidko");
+MODULE_AUTHOR("Adine Vikash <hello@adinetech.com>; upstream concept by asidko");
 MODULE_DESCRIPTION("RMX3081 factory 56-pt OCV + coulomb-counter fuel gauge shim");
 MODULE_VERSION("3.3");
 MODULE_SOFTDEP("pre: qcom_qg tcpm");

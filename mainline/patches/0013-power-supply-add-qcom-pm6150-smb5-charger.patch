@@ -1,5 +1,5 @@
 From 9ce4de897e4a105d063c4cd84c5cb747fce069f6 Mon Sep 17 00:00:00 2001
-From: adinetech <adinevikas925@gmail.com>
+From: Adine Vikash <hello@adinetech.com>
 Date: Sun, 27 Dec 2026 10:35:43 +0000
 Subject: [PATCH] power: supply: add Qualcomm PM6150 SMB5 charger driver
 
@@ -21,7 +21,7 @@ modeled on qcom_pmi8998_charger and pm8916_lbc:
 - Implements charge_control_end_threshold via CHARGING_ENABLE_CMD=0
   (true AC passthrough powering VPH_PWR from VBUS with 0 mA cell wear).
 
-Signed-off-by: adinetech <adinevikas925@gmail.com>
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  drivers/power/supply/Kconfig             |   11 +
  drivers/power/supply/Makefile            |    1 +

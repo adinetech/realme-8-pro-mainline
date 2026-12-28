@@ -1,4 +1,4 @@
-From: Realme 8 Pro Mainline <mainline@rmx3081>
+From: Adine Vikash <hello@adinetech.com>
 Subject: [PATCH] ASoC: aw88261: support RMX3081 PID 0x1852, add dai_ops, fix boost/restart
 
 Realme 8 Pro (RMX3081) uses an Awinic smart PA reporting chip ID 0x1852
@@ -14,6 +14,7 @@ Four minimal fixes are required for reliable speaker output:
 4. Force soft-reset + register reload in aw88261_reg_update() on 0x1852
    so repeated playbacks relock the PLL and boost converter cleanly.
 
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  sound/soc/codecs/aw88261.c | 14 ++++++++++++--
  sound/soc/codecs/aw88261.h |  1 +

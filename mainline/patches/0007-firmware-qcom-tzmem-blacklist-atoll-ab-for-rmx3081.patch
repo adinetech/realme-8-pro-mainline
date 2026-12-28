@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: adinetech <adinevikas925@gmail.com>
+From: Adine Vikash <hello@adinetech.com>
 Date: Sat, 26 Dec 2026 09:05:00 +0530
 Subject: [PATCH] firmware: qcom: tzmem: blacklist qcom,atoll-ab for RMX3081 ABL overlay
 
@@ -19,7 +19,7 @@ in EL2 during rmtfs_mem assignment and causes PAS authentication
 Add "qcom,atoll-ab" and "qcom,atoll-ab-idp" to qcom_tzmem_blacklist[] so
 SHM Bridge stays disabled even after ABL applies dtbo[17].
 
-Signed-off-by: adinetech <adinevikas925@gmail.com>
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  drivers/firmware/qcom/qcom_tzmem.c | 2 ++
  1 file changed, 2 insertions(+)

@@ -1,11 +1,11 @@
-From: RMX3081 mainline contributors
+From: Adine Vikash <hello@adinetech.com>
 Subject: [PATCH] media: i2c: hi846: validate the newly selected mode lane table
 
 The initial mode is 640x480, which only has a 2-lane register table.
 Check the lane table of the mode being selected, not the previous mode,
 so 4-lane users can change the format at all.
 
-Signed-off-by: RMX3081 mainline contributors
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c

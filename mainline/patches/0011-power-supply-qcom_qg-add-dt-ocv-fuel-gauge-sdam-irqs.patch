@@ -1,5 +1,5 @@
 From 5c3ea1df87d3fda97d85f342fdca1ab5497f56cc Mon Sep 17 00:00:00 2001
-From: adinetech <adinevikas925@gmail.com>
+From: Adine Vikash <hello@adinetech.com>
 Date: Sun, 27 Dec 2026 09:59:50 +0000
 Subject: [PATCH 11/14] power: supply: qcom_qg: add DT OCV fuel gauge, SDAM
  persistence, IRQs
@@ -23,7 +23,7 @@ in-kernel fuel gauge following standard Linux power_supply conventions:
   optional QG interrupts (qg-vbat-low, qg-vbat-empty, qg-batt-missing,
   qg-good-ocv).
 
-Signed-off-by: adinetech <adinevikas925@gmail.com>
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  drivers/power/supply/qcom_qg.c | 979 ++++++++++++++++++++++++++++++---
  1 file changed, 894 insertions(+), 85 deletions(-)

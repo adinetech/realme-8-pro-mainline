@@ -1,4 +1,4 @@
-From: adinetech <adinevikas925@gmail.com>
+From: Adine Vikash <hello@adinetech.com>
 Subject: [PATCH] power: supply: add bq2597x PD/QC OVP bypass init driver
 
 The Realme 8 Pro (RMX3081 / 20711) places a switched-capacitor charge
@@ -13,7 +13,7 @@ bq2597x_hardware_init_pd_qc() register configuration (0x06 = 0x46,
 charge-pump switching remains disabled and USB-PD 9 V passes safely
 through to PM6150.
 
-Signed-off-by: adinetech <adinevikas925@gmail.com>
+Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  drivers/power/supply/Kconfig          |  10 +++
  drivers/power/supply/Makefile         |   1 +

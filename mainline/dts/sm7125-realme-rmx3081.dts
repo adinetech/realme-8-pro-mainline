@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
+ * Copyright (c) 2026 Adine Vikash <hello@adinetech.com>
+ *
  * Device Tree Source for Realme 8 Pro (RMX3081 / SM7125)
  */
 
