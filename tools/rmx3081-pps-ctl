@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""CLI control tool for rmx3081-pps-chg (SC8541 2:1 USB-PD PPS direct charging)."""
+
+import json
+import os
+import sys
+
+CFG_PATH = "/etc/rmx3081/pps-charge.json"
+STATE_PATH = "/run/rmx3081-pps-charge.json"
+LOG_PATH = "/var/log/rmx3081-pps-charge.log"
+
+
+def load_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_cfg(cfg):
+    os.makedirs(os.path.dirname(CFG_PATH), exist_ok=True)
+    tmp = CFG_PATH + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, CFG_PATH)
+
+
+def cmd_status():
+    st = load_json(STATE_PATH)
+    cfg = load_json(CFG_PATH)
+    if not st:
+        print("rmx3081-pps-chg: no live state (/run/rmx3081-pps-charge.json missing)")
+        return
+    mode = st.get("mode", "unknown")
+    print(f"Mode        : {mode.upper()} (enabled={st.get('enabled')}, tier={st.get('thermal_tier', '-')})")
+    print(f"Battery     : SOC={st.get('soc')}%  VBAT={st.get('vbat_mv')} mV (OCV={st.get('vocv_mv')} mV)  IBAT={st.get('ibat_ma')} mA")
+    if mode == "active":
+        print(f"PPS Request : {st.get('pps_req_mv')} mV / {st.get('pps_req_ma')} mA")
+        print(f"SC8541 CP   : IBUS={st.get('ibus_ma')} mA  VBUS={st.get('vbus_mv')} mV  VOUT={st.get('vout_mv')} mV")
+        print(f"Power       : Pbat={st.get('pbat_w')} W / Pin={st.get('pin_w')} W  (eff={st.get('eff_pct')}%)")
+        print(f"Thermals    : SC8541={st.get('tdie_c')} C  Tbat={st.get('tbat_c')} C  PM6150={st.get('tpmic_c')} C")
+    else:
+        print(f"Power       : Pbat={st.get('pbat_w', 0)} W  (has_pps={st.get('has_pps', False)})")
+        print(f"Thermals    : Tbat={st.get('tbat_c')} C  PM6150={st.get('tpmic_c')} C")
+    if cfg:
+        print(f"Config      : max_pps_ma={cfg.get('max_pps_ma')} mA  max_pps_mv={cfg.get('max_pps_mv')} mV  vbat_ffc_mv={cfg.get('vbat_ffc_mv')} mV  soc_exit={cfg.get('soc_exit')}%")
+
+
+def parse_val(v):
+    vl = v.lower()
+    if vl in ("true", "on", "yes"):
+        return True
+    if vl in ("false", "off", "no"):
+        return False
+    try:
+        return int(v)
+    except ValueError:
+        try:
+            return float(v)
+        except ValueError:
+            return v
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] == "status":
+        cmd_status()
+        return
+
+    cmd = args[0]
+    cfg = load_json(CFG_PATH)
+
+    if cmd == "on":
+        cfg["enabled"] = True
+        save_cfg(cfg)
+        print("PPS 2:1 direct charging ENABLED.")
+    elif cmd == "off":
+        cfg["enabled"] = False
+        save_cfg(cfg)
+        print("PPS 2:1 direct charging DISABLED (falling back to PM6150).")
+    elif cmd == "max" and len(args) == 2:
+        ma = max(1500, min(5000, int(args[1])))
+        cfg["max_pps_ma"] = ma
+        save_cfg(cfg)
+        print(f"Set max_pps_ma = {ma} mA (up to ~{ma*2} mA IBAT).")
+    elif cmd == "set" and len(args) == 3:
+        k, v = args[1], parse_val(args[2])
+        cfg[k] = v
+        save_cfg(cfg)
+        print(f"Set {k} = {v!r}")
+    elif cmd == "log":
+        n = int(args[1]) if len(args) > 1 else 25
+        if os.path.exists(LOG_PATH):
+            with open(LOG_PATH) as f:
+                lines = f.readlines()[-n:]
+            sys.stdout.write("".join(lines))
+        else:
+            print("No log file yet.")
+    else:
+        print("Usage: rmx3081-pps-ctl [status | on | off | max <1500..5000> | set <k> <v> | log [n]]")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

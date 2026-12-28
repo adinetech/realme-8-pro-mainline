@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""
+RMX3081 (Realme 8 Pro) SC8541 (5-0065) 2:1 Direct Charge-Pump USB-PD PPS Daemon.
+
+Implements the 4-stage factory SuperDart / FFC charging curve over standard
+USB-PD PPS (up to 5.0 A PPS -> ~10.0 A IBAT / ~43-48 W):
+  1. Peak CC (2:1 charge pump, PM6150 inhibited)
+  2. Factory Tbat thermal hysteresis ladder + SC8541 TDIE / PM6150 guards
+  3. FFC terminal-voltage ceiling regulation (smooth PPS CV taper)
+  4. Clean handoff to PM6150 hardware CV finish (< 100 mA -> 100% Full)
+
+Safety:
+  - Hardware protections active on SC8541: BATOVP (4.70 V), VBUS_OVP (11.5 V),
+    VAC_OVP (12.0 V), BUSOCP (5.75 A), TDIE_OTP, and 5 s hardware watchdog.
+  - Always ramps V_pps down to 8.5 V before disarming CHG_EN to prevent
+    load-dump VBUS overshoot.
+  - Restores fixed PD + PM6150 auto on SIGTERM/SIGINT, unplug, fault, or exit.
+"""
+
+import ctypes
+import fcntl
+import glob
+import json
+import os
+import signal
+import sys
+import time
+
+TCPM_DIR = "/sys/class/power_supply/tcpm-source-psy-c440000.spmi:pmic@0:typec@1500"
+PM_DIR = "/sys/class/power_supply/pm6150-charger"
+QG_DIR = "/sys/class/power_supply/qcom_qg"
+I2C_DEV = "/dev/i2c-5"
+CP_ADDR = 0x65
+
+CFG_PATH = "/etc/rmx3081/pps-charge.json"
+STATE_PATH = "/run/rmx3081-pps-charge.json"
+LOG_PATH = "/var/log/rmx3081-pps-charge.log"
+
+DEFAULT_CFG = {
+    "enabled": True,
+    "max_pps_ma": 5000,
+    "min_pps_ma": 1500,
+    "max_pps_mv": 10800,
+    "vbat_ffc_mv": 4485,
+    "vbat_hard_mv": 4530,
+    "soc_exit": 90,
+    "soc_resume": 85,
+    "ibus_exit_ma": 800,
+    "tbat_step1_c": 38.5,
+    "tbat_step1_resume_c": 37.5,
+    "tbat_step2_c": 39.5,
+    "tbat_step2_resume_c": 38.5,
+    "tbat_step3_c": 42.0,
+    "tbat_step3_resume_c": 41.0,
+    "tbat_exit_c": 43.0,
+    "tbat_resume_c": 41.0,
+    "tdie_warn_c": 70.0,
+    "tdie_hot_c": 76.0,
+    "tdie_exit_c": 82.0,
+    "tpmic_exit_c": 75.0,
+    "wdt_enable": True,
+    "poll_active_s": 0.4,
+    "poll_idle_s": 2.0,
+}
+
+I2C_SLAVE_FORCE = 0x0706
+I2C_SMBUS = 0x0720
+I2C_SMBUS_READ = 1
+I2C_SMBUS_WRITE = 0
+I2C_SMBUS_BYTE_DATA = 2
+
+
+class _SmbusData(ctypes.Union):
+    _fields_ = [
+        ("byte", ctypes.c_uint8),
+        ("word", ctypes.c_uint16),
+        ("block", ctypes.c_uint8 * 34),
+    ]
+
+
+class _SmbusIoctl(ctypes.Structure):
+    _fields_ = [
+        ("read_write", ctypes.c_uint8),
+        ("command", ctypes.c_uint8),
+        ("size", ctypes.c_uint32),
+        ("data", ctypes.POINTER(_SmbusData)),
+    ]
+
+
+class SC8541:
+    def __init__(self, dev=I2C_DEV, addr=CP_ADDR):
+        self.fd = os.open(dev, os.O_RDWR)
+        fcntl.ioctl(self.fd, I2C_SLAVE_FORCE, addr)
+
+    def close(self):
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+    def r8(self, reg):
+        d = _SmbusData()
+        arg = _SmbusIoctl(I2C_SMBUS_READ, reg, I2C_SMBUS_BYTE_DATA, ctypes.pointer(d))
+        fcntl.ioctl(self.fd, I2C_SMBUS, arg)
+        return d.byte
+
+    def w8(self, reg, val):
+        d = _SmbusData(byte=val & 0xFF)
+        arg = _SmbusIoctl(I2C_SMBUS_WRITE, reg, I2C_SMBUS_BYTE_DATA, ctypes.pointer(d))
+        fcntl.ioctl(self.fd, I2C_SMBUS, arg)
+
+    def r16be(self, reg):
+        return (self.r8(reg) << 8) | self.r8(reg + 1)
+
+    def init_svooc_2to1(self, wdt_enable=True):
+        reg10 = 0x70 if wdt_enable else 0x74  # BIT2=0 enables 5s HW watchdog
+        cfg = [
+            (0x0F, 0x02),
+            (0x00, 0x78),  # BATOVP 4.70 V (emergency hardware backstop)
+            (0x01, 0xC6),
+            (0x02, 0xDA),  # BATOCP_DIS=1 (protected by BUSOCP 5.75 A)
+            (0x03, 0xD1),
+            (0x04, 0xA8),
+            (0x05, 0x48),
+            (0x06, 0x5A),  # VBUS_OVP 11.5 V
+            (0x07, 0xDA),
+            (0x08, 0x13),  # BUSOCP 5.75 A
+            (0x09, 0x9C),
+            (0x0A, 0x6C),  # TSBUS_FLT_DIS | TSBAT_FLT_DIS, TDIE_OTP active
+            (0x0B, 0xC8),
+            (0x0C, 0x66),
+            (0x0D, 0x66),
+            (0x0E, 0x48),  # VAC1/2 OVP 12.0 V
+            (0x10, reg10),
+            (0x11, 0x6F),
+            (0x12, 0x30),
+            (0x23, 0x80),  # ADC_EN
+            (0x24, 0x00),  # all ADC channels enabled
+        ]
+        for r, v in cfg:
+            self.w8(r, v)
+        # Clear RC interrupt flags
+        for r in range(0x18, 0x1D):
+            self.r8(r)
+
+    def kick_wdt(self, wdt_enable=True):
+        if wdt_enable:
+            self.w8(0x10, 0x70)
+
+    def arm(self):
+        self.w8(0x0F, 0x12)
+
+    def disarm_safe(self):
+        try:
+            self.w8(0x0F, 0x02)
+            self.w8(0x06, 0x46)
+            self.w8(0x0E, 0x48)
+            self.w8(0x0A, 0x60)
+            self.w8(0x10, 0x74)
+        except OSError:
+            pass
+
+    def read_telemetry(self):
+        return {
+            "reg0f": self.r8(0x0F),
+            "stat3": self.r8(0x15),
+            "stat4": self.r8(0x16),
+            "stat5": self.r8(0x17),
+            "ibus_ma": self.r16be(0x25),
+            "vbus_mv": self.r16be(0x27),
+            "vout_mv": self.r16be(0x2D),
+            "vbat_cp_mv": self.r16be(0x2F),
+            "tdie_c": round(self.r16be(0x37) * 0.5, 1),
+        }
+
+
+def rd_sys(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def rd_int(path, default=0):
+    try:
+        return int(rd_sys(path))
+    except (ValueError, TypeError):
+        return default
+
+
+def wr_sys(path, val):
+    with open(path, "w") as f:
+        f.write(str(val))
+
+
+def find_pmic_tz():
+    for tz in glob.glob("/sys/class/thermal/thermal_zone*"):
+        if "pm6150" in rd_sys(tz + "/type").lower():
+            return tz + "/temp"
+    return None
+
+
+def log_msg(msg):
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] {msg}\n"
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        with open(LOG_PATH, "a") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
+def load_cfg():
+    cfg = dict(DEFAULT_CFG)
+    if not os.path.exists(CFG_PATH):
+        try:
+            os.makedirs(os.path.dirname(CFG_PATH), exist_ok=True)
+            with open(CFG_PATH, "w") as f:
+                json.dump(cfg, f, indent=2)
+                f.write("\n")
+        except OSError:
+            pass
+        return cfg, 0.0
+    try:
+        mtime = os.path.getmtime(CFG_PATH)
+        with open(CFG_PATH) as f:
+            user_cfg = json.load(f)
+        if isinstance(user_cfg, dict):
+            cfg.update(user_cfg)
+        return cfg, mtime
+    except Exception:
+        return cfg, 0.0
+
+
+def write_state(state):
+    tmp = STATE_PATH + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(state, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, STATE_PATH)
+    except OSError:
+        pass
+
+
+def main():
+    running = True
+
+    def _stop(signum, _frame):
+        nonlocal running
+        log_msg(f"Signal {signum} received, shutting down cleanly.")
+        running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    pmic_tz = find_pmic_tz()
+    cp = SC8541()
+    cfg, cfg_mtime = load_cfg()
+
+    mode = "idle"  # idle | active | cv_handoff | thermal_hold | disabled
+    thermal_tier = 0  # 0=5A, 1=4A, 2=3A, 3=2A
+    pps_mv = 8000
+    pps_ma = 2000
+    low_ibus_count = 0
+    cv_done_latched = False
+    thermal_hold = False
+    last_log_t = 0.0
+    pps_engaged = False
+
+    def stop_cp(reason, new_mode="idle"):
+        nonlocal mode, pps_engaged, low_ibus_count
+        if pps_engaged:
+            try:
+                if rd_int(TCPM_DIR + "/online") == 2:
+                    wr_sys(TCPM_DIR + "/voltage_now", "8500000")
+                    time.sleep(0.15)
+            except OSError:
+                pass
+            cp.disarm_safe()
+            try:
+                if rd_int(TCPM_DIR + "/online") == 2:
+                    wr_sys(TCPM_DIR + "/online", "1")
+            except OSError:
+                pass
+            try:
+                wr_sys(PM_DIR + "/charge_behaviour", "auto")
+            except OSError:
+                pass
+            pps_engaged = False
+            low_ibus_count = 0
+            log_msg(f"CP stopped ({reason}) -> restored fixed PD + PM6150 auto")
+        mode = new_mode
+
+    def compute_thermal_ma(tbat_c, tdie_c):
+        nonlocal thermal_tier
+        # Step up tier (throttle down current) on rising temp
+        if tbat_c >= cfg["tbat_step3_c"] or tdie_c >= cfg["tdie_hot_c"]:
+            thermal_tier = max(thermal_tier, 3)
+        elif tbat_c >= cfg["tbat_step2_c"] or tdie_c >= cfg["tdie_warn_c"]:
+            thermal_tier = max(thermal_tier, 2)
+        elif tbat_c >= cfg["tbat_step1_c"]:
+            thermal_tier = max(thermal_tier, 1)
+
+        # Step down tier (recover current) with hysteresis on cooling
+        if thermal_tier == 3 and tbat_c <= cfg["tbat_step3_resume_c"] and tdie_c <= cfg["tdie_hot_c"] - 4.0:
+            thermal_tier = 2
+        if thermal_tier == 2 and tbat_c <= cfg["tbat_step2_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 4.0:
+            thermal_tier = 1
+        if thermal_tier == 1 and tbat_c <= cfg["tbat_step1_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 6.0:
+            thermal_tier = 0
+
+        tier_ma = [5000, 4000, 3000, 2000][thermal_tier]
+        return max(int(cfg["min_pps_ma"]), min(int(cfg["max_pps_ma"]), tier_ma))
+
+    log_msg("rmx3081-pps-chg started")
+    try:
+        while running:
+            # Hot-reload config if modified
+            try:
+                if os.path.exists(CFG_PATH):
+                    m = os.path.getmtime(CFG_PATH)
+                    if m != cfg_mtime:
+                        cfg, cfg_mtime = load_cfg()
+                        log_msg(f"Config reloaded: enabled={cfg['enabled']} max_pps_ma={cfg['max_pps_ma']} vbat_ffc_mv={cfg['vbat_ffc_mv']}")
+            except OSError:
+                pass
+
+            tcpm_on = rd_int(TCPM_DIR + "/online")
+            tcpm_type = rd_sys(TCPM_DIR + "/usb_type")
+            pm_on = rd_int(PM_DIR + "/online")
+            qg_v = rd_int(QG_DIR + "/voltage_now") // 1000
+            qg_ocv = rd_int(QG_DIR + "/voltage_ocv") // 1000
+            qg_i = rd_int(QG_DIR + "/current_now") // 1000
+            soc = rd_int(QG_DIR + "/capacity")
+            tbat_c = round(rd_int(QG_DIR + "/temp") / 10.0, 1)
+            tpmic_c = round(rd_int(pmic_tz) / 1000.0, 1) if pmic_tz else -1.0
+            has_pps = "PD_PPS" in tcpm_type
+
+            # Unplugged -> reset latches and stay idle
+            # While CP is engaged (PM6150 inhibited), tcpm_on is authoritative.
+            if tcpm_on == 0 or (not pps_engaged and pm_on == 0):
+                if pps_engaged:
+                    stop_cp("unplugged", "idle")
+                cv_done_latched = False
+                thermal_hold = False
+                thermal_tier = 0
+                mode = "idle"
+                write_state({
+                    "ts": int(time.time()),
+                    "mode": mode,
+                    "enabled": bool(cfg["enabled"]),
+                    "plugged": False,
+                    "soc": soc,
+                    "vbat_mv": qg_v,
+                    "vocv_mv": qg_ocv,
+                    "ibat_ma": qg_i,
+                    "tbat_c": tbat_c,
+                    "tpmic_c": tpmic_c,
+                })
+                time.sleep(float(cfg["poll_idle_s"]))
+                continue
+
+            # Disabled by user
+            if not cfg["enabled"]:
+                if pps_engaged:
+                    stop_cp("disabled", "disabled")
+                mode = "disabled"
+                write_state({
+                    "ts": int(time.time()),
+                    "mode": mode,
+                    "enabled": False,
+                    "plugged": True,
+                    "has_pps": has_pps,
+                    "soc": soc,
+                    "vbat_mv": qg_v,
+                    "ibat_ma": qg_i,
+                    "tbat_c": tbat_c,
+                    "tpmic_c": tpmic_c,
+                })
+                time.sleep(float(cfg["poll_idle_s"]))
+                continue
+
+            # Check resume latches
+            if cv_done_latched and soc <= int(cfg["soc_resume"]):
+                cv_done_latched = False
+            if thermal_hold and tbat_c <= float(cfg["tbat_resume_c"]) and tpmic_c <= float(cfg["tpmic_exit_c"]) - 5.0:
+                thermal_hold = False
+
+            # If not active yet, check whether we should engage 2:1 PPS CP
+            if not pps_engaged:
+                if has_pps and not cv_done_latched and not thermal_hold and soc < int(cfg["soc_exit"]) and tbat_c < float(cfg["tbat_exit_c"]):
+                    try:
+                        # Inhibit PM6150 briefly to read resting VBAT
+                        wr_sys(PM_DIR + "/charge_behaviour", "inhibit-charge")
+                        time.sleep(0.45)
+                        v_rest = rd_int(QG_DIR + "/voltage_now") // 1000
+                        if v_rest >= int(cfg["vbat_ffc_mv"]) - 100:
+                            wr_sys(PM_DIR + "/charge_behaviour", "auto")
+                            cv_done_latched = True
+                            mode = "cv_handoff"
+                            log_msg(f"Resting VBAT={v_rest}mV near CV, staying on PM6150")
+                        else:
+                            pps_mv = ((2 * v_rest + 400) // 20) * 20
+                            pps_mv = max(7200, min(pps_mv, int(cfg["max_pps_mv"])))
+                            pps_ma = compute_thermal_ma(tbat_c, 50.0)
+                            wr_sys(TCPM_DIR + "/online", "2")
+                            pps_engaged = True
+                            time.sleep(0.25)
+                            wr_sys(TCPM_DIR + "/voltage_now", str(pps_mv * 1000))
+                            wr_sys(TCPM_DIR + "/current_now", str(pps_ma * 1000))
+                            time.sleep(0.3)
+                            cp.init_svooc_2to1(wdt_enable=bool(cfg["wdt_enable"]))
+                            time.sleep(0.1)
+                            cp.arm()
+                            mode = "active"
+                            low_ibus_count = 0
+                            log_msg(f"CP engaged: rest={v_rest}mV PPS={pps_mv}mV/{pps_ma}mA SOC={soc}% Tbat={tbat_c}C")
+                    except OSError as e:
+                        log_msg(f"CP engage error: {e}")
+                        stop_cp(f"engage_err:{e}", "idle")
+                else:
+                    if cv_done_latched or soc >= int(cfg["soc_exit"]):
+                        mode = "cv_handoff"
+                    elif thermal_hold or tbat_c >= float(cfg["tbat_exit_c"]):
+                        mode = "thermal_hold"
+                    else:
+                        mode = "idle"
+                    write_state({
+                        "ts": int(time.time()),
+                        "mode": mode,
+                        "enabled": True,
+                        "plugged": True,
+                        "has_pps": has_pps,
+                        "soc": soc,
+                        "vbat_mv": qg_v,
+                        "vocv_mv": qg_ocv,
+                        "ibat_ma": qg_i,
+                        "pbat_w": round(qg_v * qg_i / 1e6, 2),
+                        "tbat_c": tbat_c,
+                        "tpmic_c": tpmic_c,
+                    })
+                    time.sleep(float(cfg["poll_idle_s"]))
+                    continue
+
+            # Active 2:1 CP control loop
+            cp.kick_wdt(wdt_enable=bool(cfg["wdt_enable"]))
+            tel = cp.read_telemetry()
+            ibus = tel["ibus_ma"]
+            vbus = tel["vbus_mv"]
+            tdie_c = tel["tdie_c"]
+            pin_w = round(vbus * ibus / 1e6, 2)
+            pbat_w = round(qg_v * qg_i / 1e6, 2)
+            eff = round(pbat_w / pin_w * 100.0, 1) if pin_w > 1.0 else 0.0
+
+            # 1. Hardware abort checks
+            if (tel["reg0f"] & 0x10) == 0:
+                flags = [hex(cp.r8(r)) for r in range(0x18, 0x1D)]
+                stop_cp(f"ic_cleared_chg_en st=({tel['stat3']:02x},{tel['stat4']:02x},{tel['stat5']:02x}) fl={flags}", "idle")
+                time.sleep(2.0)
+                continue
+
+            if qg_v >= int(cfg["vbat_hard_mv"]):
+                cv_done_latched = True
+                stop_cp(f"vbat_hard={qg_v}mV", "cv_handoff")
+                continue
+
+            if tbat_c >= float(cfg["tbat_exit_c"]) or tdie_c >= float(cfg["tdie_exit_c"]) or tpmic_c >= float(cfg["tpmic_exit_c"]):
+                thermal_hold = True
+                stop_cp(f"thermal Tbat={tbat_c}C TDIE={tdie_c}C Tpmic={tpmic_c}C", "thermal_hold")
+                continue
+
+            if soc >= int(cfg["soc_exit"]):
+                cv_done_latched = True
+                stop_cp(f"soc_exit={soc}%", "cv_handoff")
+                continue
+
+            # 2. Compute thermal-budgeted PPS current target
+            target_ma = compute_thermal_ma(tbat_c, tdie_c)
+            if target_ma != pps_ma:
+                pps_ma = target_ma
+                try:
+                    wr_sys(TCPM_DIR + "/current_now", str(pps_ma * 1000))
+                except OSError:
+                    pass
+
+            # 3. Closed-loop PPS voltage regulation (CC ramp + FFC CV ceiling)
+            v_ceil = int(cfg["vbat_ffc_mv"])
+            max_mv = int(cfg["max_pps_mv"])
+            new_mv = pps_mv
+
+            if qg_v > v_ceil:
+                step = 40 if (qg_v - v_ceil) > 20 else 20
+                new_mv = max(7200, pps_mv - step)
+            elif ibus > pps_ma + 120:
+                new_mv = max(7200, pps_mv - 40)
+            elif ibus < pps_ma - 100 and qg_v < v_ceil - 15 and vbus < 10400 and pps_mv < max_mv:
+                diff = pps_ma - ibus
+                step = 160 if diff > 900 else (80 if diff > 400 else 20)
+                new_mv = min(max_mv, pps_mv + step)
+
+            if new_mv != pps_mv:
+                pps_mv = new_mv
+                try:
+                    wr_sys(TCPM_DIR + "/voltage_now", str(pps_mv * 1000))
+                except OSError:
+                    pass
+
+            # 4. Detect CV taper completion -> smooth handoff to PM6150 buck
+            if qg_v >= v_ceil - 25 and ibus < int(cfg["ibus_exit_ma"]):
+                low_ibus_count += 1
+                if low_ibus_count >= 5:
+                    cv_done_latched = True
+                    stop_cp(f"cv_taper_complete IBUS={ibus}mA VBAT={qg_v}mV", "cv_handoff")
+                    continue
+            else:
+                low_ibus_count = 0
+
+            # 5. Publish live state & periodic log
+            now = time.monotonic()
+            state = {
+                "ts": int(time.time()),
+                "mode": "active",
+                "enabled": True,
+                "plugged": True,
+                "has_pps": True,
+                "thermal_tier": thermal_tier,
+                "pps_req_mv": pps_mv,
+                "pps_req_ma": pps_ma,
+                "ibus_ma": ibus,
+                "vbus_mv": vbus,
+                "vout_mv": tel["vout_mv"],
+                "ibat_ma": qg_i,
+                "vbat_mv": qg_v,
+                "vocv_mv": qg_ocv,
+                "pin_w": pin_w,
+                "pbat_w": pbat_w,
+                "eff_pct": eff,
+                "tdie_c": tdie_c,
+                "tbat_c": tbat_c,
+                "tpmic_c": tpmic_c,
+                "soc": soc,
+            }
+            write_state(state)
+            if now - last_log_t >= 10.0:
+                last_log_t = now
+                log_msg(
+                    f"ACTIVE tier={thermal_tier} PPS={pps_mv}mV/{pps_ma}mA "
+                    f"IBUS={ibus}mA VBUS={vbus}mV IBAT={qg_i}mA VBAT={qg_v}mV "
+                    f"Pbat={pbat_w}W/Pin={pin_w}W({eff}%) TDIE={tdie_c}C Tbat={tbat_c}C Tpmic={tpmic_c}C SOC={soc}%"
+                )
+
+            time.sleep(float(cfg["poll_active_s"]))
+    finally:
+        stop_cp("daemon_exit", "idle")
+        cp.close()
+        log_msg("rmx3081-pps-chg exited cleanly")
+
+
+if __name__ == "__main__":
+    main()
