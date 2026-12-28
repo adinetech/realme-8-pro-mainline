@@ -521,6 +521,11 @@ def main():
                     pass
 
             # 3. Closed-loop PPS voltage regulation (CC ramp + FFC CV ceiling)
+            # Account for PM6150 system load (VPH_PWR) in parallel with SC8541
+            # so total charger current stays safely below the PPS APDO OCP limit.
+            pm_ibus_ma = max(0, rd_int(PM_DIR + "/current_now") // 1000)
+            total_ibus = ibus + pm_ibus_ma
+            ibus_budget = max(1000, pps_ma - 400)
             v_ceil = int(cfg["vbat_ffc_mv"])
             max_mv = int(cfg["max_pps_mv"])
             new_mv = pps_mv
@@ -528,10 +533,10 @@ def main():
             if qg_v > v_ceil:
                 step = 40 if (qg_v - v_ceil) > 20 else 20
                 new_mv = max(7200, pps_mv - step)
-            elif ibus > pps_ma + 120:
+            elif total_ibus > ibus_budget + 80:
                 new_mv = max(7200, pps_mv - 40)
-            elif ibus < pps_ma - 100 and qg_v < v_ceil - 15 and vbus < 10400 and pps_mv < max_mv:
-                diff = pps_ma - ibus
+            elif total_ibus < ibus_budget - 120 and qg_v < v_ceil - 15 and vbus < 10400 and pps_mv < max_mv:
+                diff = ibus_budget - total_ibus
                 step = 160 if diff > 900 else (80 if diff > 400 else 20)
                 new_mv = min(max_mv, pps_mv + step)
 
@@ -564,6 +569,8 @@ def main():
                 "pps_req_mv": pps_mv,
                 "pps_req_ma": pps_ma,
                 "ibus_ma": ibus,
+                "pm_ibus_ma": pm_ibus_ma,
+                "total_ibus_ma": total_ibus,
                 "vbus_mv": vbus,
                 "vout_mv": tel["vout_mv"],
                 "ibat_ma": qg_i,
@@ -582,7 +589,7 @@ def main():
                 last_log_t = now
                 log_msg(
                     f"ACTIVE tier={thermal_tier} PPS={pps_mv}mV/{pps_ma}mA "
-                    f"IBUS={ibus}mA VBUS={vbus}mV IBAT={qg_i}mA VBAT={qg_v}mV "
+                    f"IBUS={ibus}+{pm_ibus_ma}={total_ibus}mA VBUS={vbus}mV IBAT={qg_i}mA VBAT={qg_v}mV "
                     f"Pbat={pbat_w}W/Pin={pin_w}W({eff}%) TDIE={tdie_c}C Tbat={tbat_c}C Tpmic={tpmic_c}C SOC={soc}%"
                 )
 
