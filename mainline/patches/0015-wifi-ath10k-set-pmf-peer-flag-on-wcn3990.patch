@@ -1,4 +1,4 @@
-From: Shunsuke Nagashima (backport for Linux 6.14.7)
+From: Shunsuke Nagashima (backport for RMX3081 mainline)
 Date: Sun, 27 Dec 2026 22:30:00 +0530
 Subject: [PATCH 15/15] wifi: ath10k: set the PMF peer flag on WCN3990
 
@@ -22,7 +22,7 @@ based on Shunsuke Nagashima's upstream ath-next fix
 modified firmware-5.bin.
 
 Fixes: 90eceb3b5fb0 ("ath10k: set peer MFP flag in peer assoc command")
-[Adine Vikash: backported and verified on RMX3081 WCN3990 / Linux 6.14.7]
+[Adine Vikash: backported and verified on RMX3081 WCN3990 / Linux 6.14.7 & 7.4]
 Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
  drivers/net/wireless/ath/ath10k/core.c | 1 +

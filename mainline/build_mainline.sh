@@ -58,7 +58,7 @@ echo "=== Compiling sm7125-realme-rmx3081.dtb ==="
 make -j"$(nproc)" O="$OUT_DIR" ARCH=arm64 qcom/sm7125-realme-rmx3081.dtb
 
 # 4. Compile Image.gz
-echo "=== Compiling Linux 6.14.7 Image.gz ==="
+echo "=== Compiling Mainline Linux Image.gz ==="
 make -j"$(nproc)" O="$OUT_DIR" ARCH=arm64 Image.gz
 
 # 5. Append DTB -> Image.gz-dtb

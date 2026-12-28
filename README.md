@@ -135,10 +135,10 @@ notes are intentionally excluded via `.gitignore`.
 
 ## Credits & Related Repositories
 
-- **Adine Vikash** (`hello@adinetech.com`) — Realme 8 Pro (`RMX3081`) mainline bring-up, board DTS, kernel patches (`0002`–`0005`, `0007`–`0014`, `0016`–`0017`), `SC8541` PPS & reverse USB-C tooling, and Ubuntu/systemd packaging
+- **Adine Vikash** (`hello@adinetech.com`) — Realme 8 Pro (`RMX3081`) mainline bring-up, board DTS, kernel patches (`0002`–`0005`, `0007`–`0014`, `0016`–`0018`), `SC8541` PPS & reverse USB-C tooling, and Ubuntu/systemd packaging
 - [`sm7125-mainline/linux`](https://github.com/sm7125-mainline/linux) — upstream SM7125 mainline kernel base
 - [`asidko/pm6150-charger-mainline`](https://github.com/asidko/pm6150-charger-mainline) — vendored `pm6150_chgr_minimal` v0.4 (GPL-2.0) and original `joyeuse_battery_shim` concept
-- **Birk Skyum** — `hci_qca` WCN3990 IBS power-off reset fix (`mainline/patches/0006`)
+- **Birk Skyum** — `hci_qca` WCN3990 IBS power-off reset fix (former `0006`, now merged upstream in Linux `7.4`)
 - **Shunsuke Nagashima** — upstream `ath-next` WCN3990 PMF peer-flag fix backported in `mainline/patches/0015`
 - **The Android Open Source Project (Google)** — `build/avbtool.py` (AVB signing tool)
 - [`realme-8-pro-docker-kernel`](https://github.com/adinetech/realme-8-pro-docker-kernel) — companion Android/Docker kernel workspace

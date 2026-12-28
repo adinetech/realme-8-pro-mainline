@@ -667,7 +667,7 @@ def render_phone(w, h, sx, sy):
     d.text((680 + sx, 1590 + sy), get_uptime(), font=fval, fill=W)
 
     d.text((pad + sx, 1745 + sy), f"storage · {get_disk()}", font=fsub, fill=M2)
-    d.text((pad + sx, 1805 + sy), "ubuntu 24.04.5 · 6.14.7", font=flbl, fill=M2)
+    d.text((pad + sx, 1805 + sy), f"ubuntu 24.04.5 · {os.uname().release.split('-')[0]}", font=flbl, fill=M2)
 
     draw_dots(d, w, h, 0, sx, sy)
     return img

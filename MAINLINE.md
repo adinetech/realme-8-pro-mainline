@@ -1,6 +1,6 @@
-# Realme 8 Pro (`RMX3081` / `SM7125`) — Mainline Linux `6.14.7` Port
+# Realme 8 Pro (`RMX3081` / `SM7125`) — Mainline Linux `7.4` Port
 
-Mainline Linux `6.14.7-sm7125+` bring-up on **Realme 8 Pro** (`RMX3081`, Snapdragon 720G / `SM7125`, direct `ABL` AVB boot, native Ubuntu Server `24.04.5 LTS` on internal UFS `/dev/sda10` with microSD fallback; Alpine/Phosh/Sway also supported).
+Mainline Linux `7.4.0-rc7-next-20261217-sm7125` (upgraded from `6.14.7`) bring-up on **Realme 8 Pro** (`RMX3081`, Snapdragon 720G / `SM7125`, direct `ABL` AVB boot, native Ubuntu Server `24.04.5 LTS` on internal UFS `/dev/sda10` with microSD fallback; Alpine/Phosh/Sway also supported).
 
 ## 1. Hardware Status
 
@@ -8,36 +8,40 @@ Mainline Linux `6.14.7-sm7125+` bring-up on **Realme 8 Pro** (`RMX3081`, Snapdra
 | :--- | :--- | :--- |
 | **Boot / SoC / UFS** | Working | Direct `ABL` AVB boot (`testkey_rsa2048.pem` + 15-slot DTB + `abl_compat_stubs.dtsi`), internal UFS `/dev/sda10` (`106 GiB`, `~200 MiB/s`) |
 | **OLED Display (`1080×2400`)** | Working | `panel-samsung-ams643xy01` (`mainline/patches/0009`) + `msm_dpu` + hardware backlight (`ae94000.dsi.0`, `0..2047`) + Layer 12e power-button wake fix |
-| **3D GPU (`Adreno 618`)** | Working | Freedreno `FD618` OpenGL 4.6 / GLES 3.2 (`Mesa 26.1.6`) + `a615_zap.mbn` (`id=13`, `a0=0`) once SHM Bridge is disabled (`0007`) |
+| **3D GPU (`Adreno 618`)** | Working | Freedreno `FD618` OpenGL 4.6 / GLES 3.2 + `a615_zap.mbn` (`id=13`, `a0=0`), `a630_sqe.fw` + `a630_gmu.bin`, with SHM Bridge disabled (`0007`) and `7.4` UBWC ABL compatible matched (`0018`) |
 | **Desktop / Input** | Working | Native Ubuntu `systemd` (`NetworkManager`, `udev`, `logind`, `ssh`), headless OLED dashboard (`rmx3081-oled-dash`), `ft5426` touch (Active Mode `0x86=0x00`, `0xa5=0x00`); Alpine Phosh/Sway also supported |
 | **Hardware Keys** | Working | Power (`pm8941_pwrkey` OLED toggle), Vol Up (`pm8941_resin`), Vol Down (`gpio-keys` `gpio117`) |
 | **microSD & Rootfs** | Working | `sdhc_2` UHS-I SDR104 (microSD fallback rootfs), internal UFS `/dev/sda10` primary rootfs |
 | **Haptics & Flash LED** | Working | `pm6150_vib` (`pm8xxx_vib_ffmemless`), `pm6150l_flash` (`white:flash`, `white:flash_1`) |
 | **PM6150L RGB status LED** | Working | `rgb:status` on LPG channels 1/2/3 (`CONFIG_LEDS_QCOM_LPG=y`, `CONFIG_LEDS_CLASS_MULTICOLOR=y`, `CONFIG_QCOM_PBS=y`, `CONFIG_PWM=y`) |
 | **Thermals & RTC** | Working | `qcom-tsens` (`thermal_zone0..24`), `pm6150l-thermal`, `pm6150-thermal`, battery `batt_therm` on PM6150L `ADC5_GPIO4_100K_PU` (`0x55`), `/dev/rtc0` |
-| **USB (`dwc3` + `pm6150_typec`)** | Working (Layer 13c 5 W source cap) | USB RNDIS SSH (`tools/99-rmx3081-usb0.rules` restores `172.16.42.1/24` on `host -> device` switches), `pm6150_typec` + `pm6150_vbus` (`sink` `5 V / 3.0 A`, `source` capped at `5 V / 1.0 A` / `5 W`, `OTG_CURRENT_LIMIT_CFG = 0x01`), OTG Host/HID/Storage (`=y`); `~2.3 W` sustained fallback USB power-out verified through dock |
-| **Bluetooth** | Working (BT-fix test image) | `wcn399x`, `hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y`; stable placeholder BD_ADDR `02:00:00:00:00:01`; `mainline/patches/0006-bluetooth-hci-qca-reset-ibs-state-on-power-off.patch` fixes stale WCN3990 IBS state, and BLE scan/GATT plus BR/EDR PAN are verified on `out/mainline-6.14.7-layer9-btfix.img` |
+| **USB (`dwc3` + `pm6150_typec`)** | Working (`48 W` PPS + `15 W` reverse OTG) | USB RNDIS SSH (`configs/udev/99-rmx3081-usb0.rules` restores `172.16.42.1/24` on `host -> device` switches), `pm6150_typec` + `pm6150_vbus` (`9 V / 3.0 A` fixed USB-PD via `0016`, `40–48 W` USB-PD PPS 2:1 CP via `SC8541` + `rmx3081-pps-chg`, `5 V / 3.0 A` / `15 W` reverse powerbank with live `otg_current_limit` `0017` + `rmx3081-rev-guard`), OTG Host/HID/Storage |
+| **Bluetooth** | Working | `wcn399x`, `hci0` + `bluetoothd` + `CONFIG_BT_BNEP=y` + built-in `CONFIG_POWER_SEQUENCING_QCOM_WCN=y`; stable placeholder BD_ADDR `02:00:00:00:00:01`; `hci_qca` IBS power-off reset is upstream in Linux `7.4` (former `0006` dropped) |
 | **Ultrawide camera (`HI846`)** | Working (Layer 8 image) | PM8008 camera power + CCI0 master 1 + CAMSS/CSIPHY1; `hi846` probes `0x0846`; 4-lane `288 MHz` `3264x2448` and `1632x1224` packed 10-bit RAW frames are captured through VFE0 RDI0 |
 | **Battery** | Working (in-kernel `qcom_qg` + `qcom_smb5_charger`, `0010`–`0014`) | Standard DT `simple-battery` (`56`-pt × `5`-temp OCV LUT, `R_int = 95 mΩ`, `4.40 V` CC-CV, `3.0 A` FCC, `100 mA` I_term); in-kernel `qcom_qg` (`0010`–`0011`: `10A` ADC subtype, standard current sign, monotonic coulomb counting, PMIC SDAM persistence, QG IRQs) + `qcom_smb5_charger` (`0012`–`0014`: SMB5 IRQs, JEITA, `charge_behaviour` & `charge_control_*` AC passthrough); `tools/rmx3081-batt-guard` (`3.30/3.20/3.00 V`) |
 | **USB Wi-Fi (`MT7601U`)** | Auto-connect configured (Layer 9 image) | `CONFIG_MT7601U=y` supports `148f:7601`; persistent `mt7601u.bin`, `wpa_supplicant`, `iw`, `udhcpc`, and `rmx3081-wifi-up` verified on active/fallback rootfs; `rmx3081-wifi-watch` invokes the helper on boot/hotplug when `wlan0` has no IPv4; adapter association awaits physical USB-host connection |
 | **USB Ethernet (`AX88179`)** | Auto-DHCP configured (Layer 9 image) | `CONFIG_USB_NET_AX88179_178A=y`; `ax88179_178a` registered after reboot; `rmx3081-wifi-watch` brings an ASIX `eth0` up with `udhcpc` on boot/hotplug; physical link test pending |
 | **Wi-Fi (`WCN3990`)** | Working (auto-connect on boot) | `ath10k_snoc` (`WCN3990 hw1.0`, `WLAN.HL.3.2.2`) brings up `wlan0` (~8.9 s), scans 2.4 GHz + 5 GHz, and auto-connects via `NetworkManager` / `wpa_supplicant` (`wifi.powersave = 2`) once `qcom_tzmem` SHM Bridge is disabled and `tqftpserv` (`/tmp`) + `rmtfs` start before `remoteproc0`. `persist` lacks `wlan_mac.bin`, so `permaddr` randomizes on each boot unless pinned via `NetworkManager` `cloned-mac-address` |
 | **Audio (`ADSP` / `WCD9375`)** | Working (Layer 11b SoundWire fixed) | `adsp.mdt` (`pas_id=1`) authenticates (`a0=0`), `remoteproc1` is `running`, `wcd_reset_n` released, `swr1`/`swr2` + `wcd937x` RX/TX SoundWire codecs `Attached`, `card0` (`Realme-8-Pro`, `MultiMedia1–3`) and `Headset Jack` registered |
-| **Bottom loudspeaker (`AW88261`)** | Working (Layer 12c fixed) | `i2c0@0x35` (`GPIO 111` HIGH) over `TERTIARY_MI2S_RX` (`gpio63–66`, `mi2s_2`); `0008` patch accepts `PID 0x1852`, adds empty `aw88261_dai_ops`, skips `aw88261_reg_force_set()`, and forces soft-reset + reload on start. Verified audible beep-beep-beep and back-to-back fresh-boot playback (`SYSST` locked `0x2311`/`0x2395`, boost regs intact) |
-| **Cellular / Modem / GPS** | Partial (QMI live) | `rmtfs_mem` (`SMC 0x42000c16`) returns `a0=0`, `rmtfs -P -r -s` serves `/dev/qcom_rmtfs_mem1`, `remoteproc0` `running` with 40+ QMI services on QRTR; `ModemManager`/`libqmi` userspace not yet configured |
+| **Bottom loudspeaker (`AW88261`)** | Working | `i2c0@0x35` (`GPIO 111` HIGH) over `TERTIARY_MI2S_RX` (`gpio63–66`, `mi2s_2`); `0008` patch accepts `PID 0x1852`, skips `aw88261_reg_force_set()`, and forces soft-reset + reload on start (`aw88261_dai_ops` is now upstream in `7.4`). Verified audible playback with `aw88261_acf.bin` |
+| **Video codec (`qcom-venus`)** | Working | Hardware V4L2 M2M decoder (`/dev/video12`) & encoder (`/dev/video13`), runtime PM `suspended` when idle |
+| **Power management** | Working | PSCI OSI `cpuidle` (`state0`–`state2`), `QCOM_ICC_BWMON`, `0` `sync_state()` blockers, `s2idle` suspend/resume verified |
+| **Cellular / Modem / GPS** | Partial (QMI live) | `rmtfs_mem` (`SMC 0x42000c16`) returns `a0=0`, `rmtfs -P -r -s` serves `/dev/qcom_rmtfs_mem1`, `remoteproc0` `running` with 40+ QMI services on QRTR (`qmicli -d qrtr://0` verified); `ModemManager` data pending |
 
 ## 2. Patch Series Overview
 
-Based on `sm7125-mainline/linux` (`linux-6.14.7`, commit `d7ab6144b`). All
-active kernel patches (`0001`–`0010`) live under
+Based on `sm7125-mainline/linux` (`sm7125-7.4.0-next-20261113`, commit
+`b609c8409`, `7.4.0-rc7-next-20261217-sm7125`). All active kernel patches
+(`0002`–`0005`, `0007`–`0018`) live under
 [`mainline/patches/`](mainline/patches/README.md) and are applied idempotently
-by `mainline/build_layer2.sh`. See [UPSTREAMING.md](UPSTREAMING.md) for the
-full patch-by-patch upstream readiness matrix and DCO requirements.
+by [`mainline/build_boot.sh`](mainline/build_boot.sh). See
+[UPSTREAMING.md](UPSTREAMING.md) for the full patch-by-patch upstream readiness
+matrix and DCO requirements.
 
-## 3. `QHEE` (`0x42000c16`) & `TZ` (`0xffcfffbb`) — Root Cause & Resolution (Dec 26, 2026)
+## 3. `QHEE` (`0x42000c16`), `TZ` (`0xffcfffbb`) & `7.4` UBWC — Root Cause & Resolution
 
-* **Root cause:** Realme's ABL applies `dtbo[17]` at boot and overwrites the root `/compatible` property from `"realme,rmx3081", "qcom,sm7125"` to `"qcom,atoll-ab-idp", "qcom,atoll-ab", "qcom,idp"`. That caused `of_machine_is_compatible("qcom,sm7125")` inside `qcom_tzmem_init()` to return `false`, bypassing `qcom_tzmem_blacklist[]` and calling `qcom_scm_shm_bridge_enable()` globally in QHEE at `0.28 s`.
-* **Fix (`mainline/patches/0007-firmware-qcom-tzmem-blacklist-atoll-ab-for-rmx3081.patch`):** Add `"qcom,atoll-ab"` and `"qcom,atoll-ab-idp"` to `qcom_tzmem_blacklist[]` in `drivers/firmware/qcom/qcom_tzmem.c` so `SHM Bridge not supported` triggers cleanly on RMX3081.
+* **Root cause:** Realme's ABL applies `dtbo[17]` at boot and overwrites the root `/compatible` property from `"realme,rmx3081", "qcom,sm7125"` to `"qcom,atoll-ab-idp", "qcom,atoll-ab", "qcom,idp"`. That caused `of_machine_is_compatible("qcom,sm7125")` inside `qcom_tzmem_init()` to return `false`, bypassing `qcom_tzmem_blacklist[]` and calling `qcom_scm_shm_bridge_enable()` globally in QHEE at `0.28 s`. On Linux `7.4`, it also broke `qcom_ubwc_config_get_data()` (`drivers/soc/qcom/ubwc_config.c`), causing `msm-mdss` and GPU probe to fail with `-EINVAL`.
+* **Fix (`0007` + `0018`):** Add `"qcom,atoll-ab"` and `"qcom,atoll-ab-idp"` to `qcom_tzmem_blacklist[]` (`0007`) and alongside `"qcom,sm7125"` in `ubwc_config.c`, `qcom_pd_mapper.c`, and `cpufreq-dt-platdev.c` (`0018`).
 * **Verified live results on hardware (SHM Bridge disabled):**
   * `qcom_scm firmware:scm: SHM Bridge not supported` at `0.28 s`.
   * `a615_zap.mbn` (`id=13`): `scm_pas_raw: cmd=1 id=13 x0=42000201 a0=0 a1=0 a2=0 ret=0` (previously `0xffcfffbb`).
@@ -52,13 +56,15 @@ full patch-by-patch upstream readiness matrix and DCO requirements.
 # Generate a local test-only AVB signing key once (ignored by Git)
 ./build/generate_testkey.sh
 
-docker run --rm -v "$PWD:/work" -v rmx3081_mainline_src:/src -w /work rmx3081-mainline-builder bash /work/mainline/build_layer2.sh
-python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --partition_name boot --partition_size 67108864 --key build/testkey_rsa2048.pem --algorithm SHA256_RSA2048
+docker build --platform linux/arm64 -t rmx3081-mainline-builder mainline/
+docker run --rm --platform linux/arm64 \
+  -v "$PWD:/work" -v rmx3081_linux_74:/src -w /work \
+  rmx3081-mainline-builder bash /work/mainline/build_boot.sh
 ```
 
-## 5. Verified Hardware Checkpoints (`Layer 1`–`Layer 13c`)
+## 5. Verified Hardware Checkpoints (`Layer 1`–`Linux 7.4`)
 
-> `out/` and `backups/` are Git-ignored local artifacts. The images below document verified milestones; they are not committed. The current golden image is `backups/mainline-6.14.7-layer13c-usb5w.img` (SHA-256 `8690df86ca65dffb045a3aa58da5b3bdcb7982bf3f8e423538e4b92cc20dc201`); earlier verified rollback baselines (`Layer 3` `#64` through `Layer 13b`) remain untouched.
+> `out/` and `backups/` are Git-ignored local artifacts. The images below document verified milestones; they are not committed. The current Linux `7.4` image is `out/mainline-7.4.0-rmx3081.img` (SHA-256 `2e31903da06e505268da02ff84b4aa0fb375e2f345ef3f5b12d4ca5ee139310d`), while the golden `6.14.7` Layer 14j rollback baseline (`out/mainline-6.14.7-layer14j-qg-fix.img`, SHA-256 `94f79a9ae9ee61c5b5be630e87769c152bea9b13913f4beeda7eb742c2c08f2f`) and earlier baselines remain untouched.
 
 | Step | Local artifact | SHA-256 | Verified result |
 | :--- | :--- | :--- | :--- |
@@ -77,6 +83,8 @@ python3 build/avbtool.py add_hash_footer --image out/mainline-layer3-boot.img --
 | **12 / 12c — `AW88261` (`PID 0x1852`) bottom loudspeaker** | `backups/mainline-6.14.7-layer12c-speaker-fixed.img` | `81db0e169a3a2ebfefd789648a31ceca8554f090d3658afa68b886827de774fb` | Enables `gpi_dma0` + `i2c0@0x35` (`GPIO 111` HIGH) + `TERTIARY_MI2S_RX`; patch `0008` accepts `0x1852`, adds empty `aw88261_dai_ops`, skips `aw88261_reg_force_set()` (preserves boost regs `0x62, 0x64–0x68`), and forces soft-reset + reload on start. Audible beep-beep-beep and back-to-back fresh-boot playback verified |
 | **13c — 5 W USB source cap, `usb0` udev, FG `v3.1`** | `out/mainline-6.14.7-layer13c-usb5w.img` | `8690df86ca65dffb045a3aa58da5b3bdcb7982bf3f8e423538e4b92cc20dc201` | Caps `pm6150_vbus` (`1000 mA`, `0x1152 = 0x01`) and `source-pdos` (`0x26019064`, `5 W`); preserves `sink-pdos` (`15 W`). Pairs with `tools/99-rmx3081-usb0.rules` and `rmx3081_battery_status` v3.1 (56-pt factory LUT, `R_int = 190 mΩ`, live `CURRENT_NOW`) |
 | **14 — In-kernel `qcom_qg` + `qcom_smb5_charger` (upstream-friendly)** | `out/mainline-6.14.7-layer14-inkernel-batt.img` | `6996a945801b427b57182eaf60f725bad0d5facf57af9740a8b7cbbf533b6c63` | Replaces both out-of-tree battery/charger `.ko` modules and `0001` scope hack with DT `simple-battery` (56×5 OCV LUT, `95 mΩ`), upgraded in-kernel `qcom_qg` (`0010`–`0011`, PMIC SDAM reboot persistence verified at `t = 0.97 s`), and DT-bound `qcom_smb5_charger` (`0012`–`0014`, 9 hardware IRQs, true AC passthrough `-2.1 mA` @ `online=1`, `force-discharge` verified) |
+| **14j — `6.14.7` Golden Baseline (PMF, cpuidle, Venus, 48 W PPS, 15 W rev OTG)** | `out/mainline-6.14.7-layer14j-qg-fix.img` | `94f79a9ae9ee61c5b5be630e87769c152bea9b13913f4beeda7eb742c2c08f2f` | Adds WCN3990 PMF fix (`0015`), PSCI OSI `cpuidle` + `QCOM_ICC_BWMON` (`0` `sync_state` blockers), `qcom-venus` `/dev/video12`–`13`, `9 V / 3 A` PD + `40–48 W` `SC8541` PPS (`0016`), `5 V / 3 A` reverse powerbank (`0017`), and load-scaled SDAM QG fixes |
+| **Linux `7.4` — Full Mainline Upgrade (`sm7125-7.4.0-next-20261113`)** | `out/mainline-7.4.0-rmx3081.img` | `2e31903da06e505268da02ff84b4aa0fb375e2f345ef3f5b12d4ca5ee139310d` | Upgraded to `7.4.0-rc7-next-20261217-sm7125` (`b609c8409`); dropped upstreamed `0006` & `aw88261_dai_ops`, migrated `ams643xy01` to `devm_drm_panel_alloc()`, added `0018` (`ubwc_config.c` / `qcom_pd_mapper.c` / `cpufreq-dt-platdev.c` ABL match), built-in `POWER_SEQUENCING_QCOM_WCN=y`. Flashed over Wi-Fi and verified across OLED/wake/torch, GPU, Wi-Fi (7.1 MB/s), BT `hci0`, audio/AW88261, HI846, Venus (`suspended`), `0` `sync_state` blockers, Docker, and full PD/PPS/rev-OTG stack |
 
 ### In-kernel battery & SMB5 charger architecture (`0010`–`0014`, upstream-friendly)
 
@@ -295,3 +303,17 @@ Read-only checks on the live `6.14.7-sm7125+` system confirmed:
   * Pure single-line udev rule (`ACTION=="add", SUBSYSTEM=="net", KERNEL=="usb0", RUN+="/usr/sbin/ip addr replace 172.16.42.1/24 dev %k", RUN+="/usr/sbin/ip link set %k up"`) restores USB RNDIS SSH immediately without custom wrapper scripts or reboots. Verified live across SSD unplug -> host reconnect.
 * **Clock sync note (Ubuntu `24.04`):** `busybox-static` does not compile the `ntpd` applet; use `systemd-timesyncd` or a lightweight SNTP client calling `time.clock_settime(time.CLOCK_REALTIME, sec)` against standard NTP servers (e.g. `time.cloudflare.com`, `time.google.com`, `pool.ntp.org`) because `/dev/rtc0` resets to `1970-01-25` on boot.
 * **Wi-Fi MAC note (`WCN3990`):** Neither `persist` (`sda2`) nor `WCNSS_qcom_cfg.ini` provides a `wlan_mac.bin` file (only the dummy `00:0A:F5:89:89:FF` entry), so `ath10k_snoc` logs `invalid MAC address; choosing random` on every boot. Pin a locally administered unicast address in `NetworkManager` (`802-11-wireless.cloned-mac-address`) if static DHCP leases are required.
+
+---
+
+## Linux `7.4` Upgrade (`sm7125-7.4.0-next-20261113`, Dec 28, 2026)
+
+* **Base:** Upgraded from `sm7125-mainline/linux` `6.14.7` (`d7ab6144b`) to `sm7125-7.4.0-next-20261113` (`b609c8409`, `7.4.0-rc7-next-20261217-sm7125`) while keeping `/lib/modules/6.14.7-sm7125/` and the golden `6.14.7` Layer 14j boot image untouched for instant rollback.
+* **Upstreamed drops:** Dropped `0006` (`hci_qca` IBS reset, now upstream in `7.4`), the `aw88261_dai_ops` hunk in `0008`, and the duplicate QG IRQs hunk in `0014`.
+* **Linux `7.4` API & Kconfig migrations:**
+  * Migrated `panel-samsung-ams643xy01` (`0009`) from `drm_panel_init()` to `devm_drm_panel_alloc()`.
+  * Migrated `qcom_qg` (`0010`–`0011`) and `qcom_smb5_charger` (`0013`) to `psy_cfg.fwnode`, `power_supply_get_by_reference()`, and `7.4` `pm6150.dtsi` QG IRQ names (`batt-missing`, `vbat-low`, `vbat-empty`, `good-ocv`).
+  * Rebased `qcom_usb_vbus` (`0017`) onto `7.4`'s per-PMIC `struct qcom_usb_vbus_reg_data`.
+  * Added `0018` (`drivers/soc/qcom/ubwc_config.c`, `qcom_pd_mapper.c`, `cpufreq-dt-platdev.c`) so stock Realme ABL's `dtbo[17]` `qcom,atoll-ab` root compatible matches SM7125's `ubwc_2_0_hbb14` config (fixing `-EINVAL` on `msm-mdss` and GPU).
+  * Enabled built-in `CONFIG_SOUND`/`SND`/`SND_SOC=y`, `CONFIG_POWER_SEQUENCING_QCOM_WCN=y` (fixes `hci0` boot-time `-110` TX timeouts), and `CONFIG_NETFILTER_XTABLES_LEGACY=y` + `CONFIG_IP_NF_IPTABLES_LEGACY=m` (for Docker `iptables`).
+* **Live OTA verification over Wi-Fi:** Flashed `out/mainline-7.4.0-rmx3081.img` (`SHA-256 2e31903da06e505268da02ff84b4aa0fb375e2f345ef3f5b12d4ca5ee139310d`) to `/dev/disk/by-partlabel/boot` with read-back verification. Confirmed `systemd` = `running` (`0` failed units), OLED + power-button wake + torch, Adreno 618 GPU + GMU, Wi-Fi (`7.1 MB/s`), Bluetooth `hci0` UP/DOWN, `card0` + `AW88261` (`0x1852`), `HI846` + `PM8008` + `CAMSS`, `qcom-venus` (`suspended`), `0` `sync_state()` blockers, Docker `29.1.3` (`overlay2`), `wireguard.ko`, QMI `qrtr://0`, and live `qcom_qg` + `pm6150-charger` + `bq2597x-pd-ovp` + `rmx3081-pps-ctl` + `rmx3081-rev-ctl`.

@@ -1,6 +1,6 @@
 # Installing Mainline Linux on Realme 8 Pro (`RMX3081`)
 
-This guide walks you through running **Mainline Linux `6.14.7`** + **Ubuntu
+This guide walks you through running **Mainline Linux `7.4`** + **Ubuntu
 Server `24.04 LTS`** on an unlocked **Realme 8 Pro (`RMX3081` / `SM7125`)** —
 either in ~5 minutes using a prebuilt GitHub Release, or built completely from
 source.
@@ -46,8 +46,8 @@ device's proprietary GPU/Wi-Fi firmware blobs while still in Android/TWRP:
 ### 1. Download the latest release assets
 
 From the [GitHub Releases](https://github.com/adinetech/realme-8-pro-mainline/releases) page, download:
-- `rmx3081-mainline-boot.img` (AVB-signed Linux `6.14.7` Layer 14j boot image)
-- `modules-6.14.7-sm7125.tar.gz` (loadable modules for `qcom-venus`, Docker bridge/NAT, WireGuard)
+- `rmx3081-mainline-boot.img` (AVB-signed Linux `7.4` boot image)
+- `modules-<krel>.tar.gz` (loadable modules for `qcom-venus`, SoundWire, Docker bridge/NAT, WireGuard — e.g. `modules-7.4.0-rc7-next-20261217-sm7125.tar.gz`)
 - `SHA256SUMS.txt`
 
 Verify checksums:
@@ -63,7 +63,7 @@ systemd services pre-installed (requires Docker/OrbStack):
 
 ```sh
 # Copy the downloaded modules tarball into out/ so the rootfs script includes it
-mkdir -p out && cp modules-6.14.7-sm7125.tar.gz out/
+mkdir -p out && cp modules-*.tar.gz out/
 
 docker run --rm --privileged --platform linux/arm64 \
   -v "$PWD:/work" ubuntu:24.04 bash /work/mainline/build_rootfs_ubuntu.sh
@@ -81,7 +81,7 @@ sudo umount /mnt/rmx3081
 ```
 
 *(Already have your own Ubuntu/Debian arm64 rootfs on microSD or `/dev/sda10`?
-Just extract `modules-6.14.7-sm7125.tar.gz` into `/` and run `sudo ./tools/install.sh --with-oled --with-docker`!)*
+Just extract `modules-<krel>.tar.gz` into `/`, run `depmod -a <krel>`, and run `sudo ./tools/install.sh --with-oled --with-docker`!)*
 
 ### 3. Flash `boot` and boot into Mainline Linux
 
@@ -144,7 +144,7 @@ docker run --rm --platform linux/arm64 \
 
 This produces:
 - `out/rmx3081-mainline-boot.img` (Android Boot v2, AVB-signed with local `build/testkey_rsa2048.pem`)
-- `out/modules-6.14.7-sm7125.tar.gz` (loadable `.ko` modules for the rootfs)
+- `out/modules-7.4.0-rc7-next-20261217-sm7125.tar.gz` (stripped loadable `.ko` modules for the rootfs)
 
 ### 4. Build the Ubuntu `24.04` rootfs & flash
 

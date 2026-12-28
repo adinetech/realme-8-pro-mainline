@@ -1,4 +1,4 @@
-# Realme 8 Pro (RMX3081 / SM7125) — Layer 14j canonical kernel config fragment
+# Realme 8 Pro (RMX3081 / SM7125) — Linux 7.4 canonical kernel config fragment
 # Merged on top of arm64 defconfig + arch/arm64/configs/sm7125.config.
 
 # Initramfs, devtmpfs, pstore, and early framebuffer console
