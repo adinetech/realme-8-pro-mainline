@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""RMX3081 reverse USB-C powerbank guard with smooth OTG current throttling."""
+"""RMX3081 reverse USB-C powerbank guard with smooth OTG current throttling
+and automatic SC8541 (5-0065) EN_OTG|ACDRV2 OVP FET bypass."""
+import ctypes
+import fcntl
 import glob
 import json
 import os
 import pathlib
+import signal
 import time
 
 CONFIG_PATH = pathlib.Path("/etc/rmx3081/rev-charge.json")
@@ -11,6 +15,89 @@ ROLE_PATH = pathlib.Path("/sys/class/typec/port0/power_role")
 VBUS_DEV_GLOB = "/sys/devices/platform/soc@0/c440000.spmi/spmi-0/0-00/*usb-vbus-regulator*"
 LOG_PATH = pathlib.Path("/tmp/rev_guard.log")
 PID_PATH = pathlib.Path("/tmp/rev_guard.pid")
+
+I2C_DEV = "/dev/i2c-5"
+CP_ADDR = 0x65
+I2C_SLAVE_FORCE = 0x0706
+I2C_SMBUS = 0x0720
+I2C_SMBUS_READ = 1
+I2C_SMBUS_WRITE = 0
+I2C_SMBUS_BYTE_DATA = 2
+
+
+class _SmbusData(ctypes.Union):
+    _fields_ = [
+        ("byte", ctypes.c_uint8),
+        ("word", ctypes.c_uint16),
+        ("block", ctypes.c_uint8 * 34),
+    ]
+
+
+class _SmbusIoctl(ctypes.Structure):
+    _fields_ = [
+        ("read_write", ctypes.c_uint8),
+        ("command", ctypes.c_uint8),
+        ("size", ctypes.c_uint32),
+        ("data", ctypes.POINTER(_SmbusData)),
+    ]
+
+
+class SC8541OtgBypass:
+    """Enable EN_OTG | ACDRV2 (0x0F=0x22) on 5-0065 during OTG to eliminate
+    the ~687 mV reverse body-diode drop across the external OVP MOSFET."""
+
+    def __init__(self):
+        self.fd = -1
+        self.active = False
+        try:
+            self.fd = os.open(I2C_DEV, os.O_RDWR)
+            fcntl.ioctl(self.fd, I2C_SLAVE_FORCE, CP_ADDR)
+        except OSError as e:
+            log(f"WARN cannot open {I2C_DEV} for SC8541 OTG bypass: {e}")
+
+    def close(self):
+        self.disable()
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+    def _r8(self, reg):
+        d = _SmbusData()
+        arg = _SmbusIoctl(I2C_SMBUS_READ, reg, I2C_SMBUS_BYTE_DATA, ctypes.pointer(d))
+        fcntl.ioctl(self.fd, I2C_SMBUS, arg)
+        return d.byte
+
+    def _w8(self, reg, val):
+        d = _SmbusData(byte=val & 0xFF)
+        arg = _SmbusIoctl(I2C_SMBUS_WRITE, reg, I2C_SMBUS_BYTE_DATA, ctypes.pointer(d))
+        fcntl.ioctl(self.fd, I2C_SMBUS, arg)
+
+    def ensure_enabled(self):
+        if self.fd < 0:
+            return
+        try:
+            r0f = self._r8(0x0F)
+            if (r0f & 0x22) != 0x22:
+                self._w8(0x10, 0x94)
+                self._w8(0x0F, 0x20)
+                self._w8(0x0F, 0x22)
+                if not self.active:
+                    log("SC8541 OTG bypass ON (0x10=0x94, 0x0F=0x22 EN_OTG|ACDRV2)")
+            self.active = True
+        except OSError as e:
+            log(f"WARN SC8541 OTG bypass enable failed: {e}")
+
+    def disable(self):
+        if not self.active or self.fd < 0:
+            return
+        try:
+            self._w8(0x0F, 0x02)
+            self._w8(0x0E, 0x24)
+            self._w8(0x10, 0x74)
+            log("SC8541 OTG bypass OFF (restored PD/QC pass-through)")
+        except OSError as e:
+            log(f"WARN SC8541 OTG bypass disable failed: {e}")
+        self.active = False
 
 DEFAULTS = {
     "enabled": True,
@@ -60,6 +147,14 @@ def find_otg_limit_path():
     return None
 
 
+def find_otg_enabled_path():
+    for d in glob.glob(VBUS_DEV_GLOB):
+        p = pathlib.Path(d) / "otg_enabled"
+        if p.exists():
+            return p
+    return None
+
+
 def load_config():
     cfg = dict(DEFAULTS)
     if CONFIG_PATH.exists():
@@ -90,14 +185,27 @@ def log(msg):
 
 
 def main():
+    running = True
+
+    def _stop(signum, _frame):
+        nonlocal running
+        log(f"Signal {signum} received, exiting cleanly.")
+        running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
     PID_PATH.write_text(f"{os.getpid()}\n")
     pmic_tz = find_pmic_tz()
     limit_path = find_otg_limit_path()
+    otg_en_path = find_otg_enabled_path()
+    cp_otg = SC8541OtgBypass()
     cfg = load_config()
     cfg_mtime = CONFIG_PATH.stat().st_mtime if CONFIG_PATH.exists() else 0.0
 
     log(
         f"started hw_limit={'yes' if limit_path else 'no'} "
+        f"cp_otg={'yes' if cp_otg.fd >= 0 else 'no'} "
         f"max={cfg['max_current_ma']}mA min={cfg['min_current_ma']}mA "
         f"soft={cfg['vbat_soft_mv']}mV hard={cfg['vbat_hard_mv']}mV "
         f"soc_floor={cfg['soc_floor']}% tbat={cfg['tbat_soft_c']}/{cfg['tbat_hard_c']}C "
@@ -110,7 +218,8 @@ def main():
     restarts = 0
     n = 0
 
-    while True:
+    try:
+      while running:
         now = time.monotonic()
         if CONFIG_PATH.exists():
             mt = CONFIG_PATH.stat().st_mtime
@@ -118,6 +227,7 @@ def main():
                 cfg_mtime = mt
                 cfg = load_config()
                 limit_path = find_otg_limit_path()
+                otg_en_path = find_otg_enabled_path()
                 log(
                     f"CONFIG RELOAD enabled={cfg['enabled']} "
                     f"max={cfg['max_current_ma']}mA min={cfg['min_current_ma']}mA "
@@ -127,11 +237,17 @@ def main():
                     f"tpmic={cfg['tpmic_soft_c']}/{cfg['tpmic_hard_c']}C"
                 )
 
+        otg_on = (rd(otg_en_path, "0") == "1") if otg_en_path else False
+        role = rd(ROLE_PATH, "")
+        if otg_on and "[source]" in role:
+            cp_otg.ensure_enabled()
+        else:
+            cp_otg.disable()
+
         if not cfg.get("enabled", True):
             time.sleep(max(0.5, float(cfg.get("poll_s", 1.0))))
             continue
 
-        role = rd(ROLE_PATH, "")
         vbat_mv = int(rd("/sys/class/power_supply/qcom_qg/voltage_now", "0")) / 1000.0
         ocv_mv = int(rd("/sys/class/power_supply/qcom_qg/voltage_ocv", "0")) / 1000.0
         ibat_ma = int(rd("/sys/class/power_supply/qcom_qg/current_now", "0")) / 1000.0
@@ -195,6 +311,7 @@ def main():
             if hard_reason:
                 suffix = f", retry in {hard_wait}s" if hard_wait else " (permanent)"
                 log(f"{hard_reason} -> sink{suffix}")
+                cp_otg.disable()
                 try:
                     wr(ROLE_PATH, "sink")
                 except Exception as e:
@@ -222,6 +339,7 @@ def main():
                     last_step_t = now
                 else:
                     log(f"THROTTLE PAUSE ({soft_reason}, at {cur_ma}mA) -> sink for {cfg['soft_cooldown_s']}s")
+                    cp_otg.disable()
                     try:
                         wr(ROLE_PATH, "sink")
                     except Exception as e:
@@ -250,6 +368,8 @@ def main():
                 )
         n += 1
         time.sleep(max(0.5, float(cfg.get("poll_s", 1.0))))
+    finally:
+        cp_otg.close()
 
 
 if __name__ == "__main__":

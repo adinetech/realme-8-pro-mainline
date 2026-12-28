@@ -72,7 +72,10 @@ rollback baselines (`Layer 3`–`Layer 13c`), camera pipeline details, and debug
   Raises Type-C source PDO and `pm6150_vbus` limit to the `PM6150` hardware max
   (`5 V / 3.0 A`), paired with writable `otg_current_limit` sysfs (`0017`, `500 mA`
   steps) and `tools/rmx3081-rev-guard` / `tools/rmx3081-rev-ctl` for live
-  battery-sag, SOC-floor, and thermal throttling.
+  battery-sag, SOC-floor, thermal throttling, and automatic `SC8541` (`5-0065`)
+  `EN_OTG | ACDRV2` (`0x0F = 0x22`) OVP FET bypass (eliminating `666 mV` of
+  reverse body-diode drop; verified **`10.95 W` / `2.71 A`** delivered into a
+  MacBook).
 - **Camera & audio fixes:** `hi846` lane-table + runtime-PM bugfixes + 8MP `288 MHz`
   mode (`0003`–`0005`), `pm8008` regulator-only probe (`0002`), and `aw88261` PID `0x1852`
   smart-PA support (`0008`).
