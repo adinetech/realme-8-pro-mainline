@@ -68,7 +68,7 @@ new file mode 100644
 index 0000000..d441b9c
 --- /dev/null
 +++ b/drivers/power/supply/qcom_smb5_charger.c
-@@ -0,0 +1,1389 @@
+@@ -0,0 +1,1448 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Qualcomm PM6150 / SMB5 Switch-Mode Battery Charger driver
@@ -85,6 +85,7 @@ index 0000000..d441b9c
 +#include <linux/interrupt.h>
 +#include <linux/jiffies.h>
 +#include <linux/kernel.h>
++#include <linux/math64.h>
 +#include <linux/minmax.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
@@ -122,7 +123,11 @@ index 0000000..d441b9c
 +#define SMB5_CHARGING_ENABLE_BIT		BIT(0)
 +
 +#define SMB5_FAST_CHARGE_CURRENT_CFG		(SMB5_CHGR_OFFSET + 0x61)
++#define SMB5_ADC_ITERM_UP_THD_MSB		(SMB5_CHGR_OFFSET + 0x67)
++#define SMB5_ADC_ITERM_UP_THD_LSB		(SMB5_CHGR_OFFSET + 0x68)
 +#define SMB5_FLOAT_VOLTAGE_CFG			(SMB5_CHGR_OFFSET + 0x70)
++#define SMB5_ENG_CHARGING_CFG			(SMB5_CHGR_OFFSET + 0xc0)
++#define SMB5_ITERM_USE_ANALOG_BIT		BIT(3)
 +
 +/* DCDC status registers (read-only; OTG boost belongs to vbus regulator) */
 +#define SMB5_ICL_STATUS				(SMB5_DCDC_OFFSET + 0x07)
@@ -195,8 +200,13 @@ index 0000000..d441b9c
 +#define SMB5_FCC_MIN_UA				100000
 +#define SMB5_FCC_MAX_UA				6000000
 +#define SMB5_FV_MIN_UV				3600000
-+#define SMB5_FV_MAX_SAFE_UV			4440000
++#define SMB5_FV_MAX_SAFE_UV			4450000
 +#define SMB5_FV_STEP_UV				10000
++#define SMB5_ITERM_MIN_UA			50000
++#define SMB5_ITERM_DEFAULT_UA			100000
++#define SMB5_ITERM_MAX_UA			1000000
++#define SMB5_ADC_ITERM_FULL_SCALE_MA		10000
++#define SMB5_ADC_ITERM_MASK			32767
 +
 +/* PM6150 USBIN_I ADC buck-mode scaling: 0.2 V/A => 5 uA per uV */
 +#define SMB5_USBIN_I_BUCK_MULT			5
@@ -209,15 +219,15 @@ index 0000000..d441b9c
 +#define SMB5_TEMP_HYST_DC			20
 +
 +/* PM6150 die thermal throttling thresholds (millidegrees C) */
-+#define SMB5_DIE_TEMP_WARM_MC			65000
-+#define SMB5_DIE_TEMP_HOT1_MC			75000
-+#define SMB5_DIE_TEMP_HOT2_MC			85000
-+#define SMB5_DIE_TEMP_CRIT_MC			95000
++#define SMB5_DIE_TEMP_WARM_MC			75000
++#define SMB5_DIE_TEMP_HOT1_MC			83000
++#define SMB5_DIE_TEMP_HOT2_MC			90000
++#define SMB5_DIE_TEMP_CRIT_MC			98000
 +#define SMB5_DIE_TEMP_HYST_MC			5000
 +#define SMB5_DIE_TEMP_CRIT_HYST_MC		7000
-+#define SMB5_DIE_FCC_WARM_UA			4000000
-+#define SMB5_DIE_FCC_HOT1_UA			3000000
-+#define SMB5_DIE_FCC_HOT2_UA			1500000
++#define SMB5_DIE_FCC_WARM_UA			4500000
++#define SMB5_DIE_FCC_HOT1_UA			3500000
++#define SMB5_DIE_FCC_HOT2_UA			2000000
 +
 +#define SMB5_MONITOR_INTERVAL_MS		3000
 +
@@ -269,6 +279,7 @@ index 0000000..d441b9c
 +	int fv_uv;
 +	int fv_max_uv;
 +	int fcc_max_ua;
++	int iterm_ua;
 +
 +	int temp_cold_dc;
 +	int temp_cool_dc;
@@ -446,6 +457,35 @@ index 0000000..d441b9c
 +
 +	return regmap_write(chip->regmap,
 +			    chip->base + SMB5_FLOAT_VOLTAGE_CFG, raw);
++}
++
++static int smb5_write_iterm(struct smb5_chip *chip, int ua)
++{
++	int clamped_ma = clamp(ua, SMB5_ITERM_MIN_UA, SMB5_ITERM_MAX_UA) / 1000;
++	unsigned int cfg;
++	s16 raw;
++	u8 buf[2];
++	int ret;
++
++	ret = regmap_read(chip->regmap, chip->base + SMB5_ENG_CHARGING_CFG,
++			  &cfg);
++	if (ret)
++		return ret;
++	if (cfg & SMB5_ITERM_USE_ANALOG_BIT) {
++		dev_warn_once(chip->dev,
++			      "Analog ITERM active; skipping ADC ITERM write\n");
++		return 0;
++	}
++
++	/* SMB5 ADC convention: negative = charging current, 10 A full scale */
++	raw = (s16)div_s64((s64)(-clamped_ma) * SMB5_ADC_ITERM_MASK,
++			   SMB5_ADC_ITERM_FULL_SCALE_MA);
++	buf[0] = (raw >> 8) & 0xff;
++	buf[1] = raw & 0xff;
++
++	return regmap_bulk_write(chip->regmap,
++				 chip->base + SMB5_ADC_ITERM_UP_THD_MSB,
++				 buf, sizeof(buf));
 +}
 +
 +static enum smb5_jeita_zone smb5_classify_jeita(struct smb5_chip *chip,
@@ -653,6 +693,10 @@ index 0000000..d441b9c
 +		return ret;
 +
 +	ret = smb5_write_fv(chip, chip->fv_uv);
++	if (ret)
++		return ret;
++
++	ret = smb5_write_iterm(chip, chip->iterm_ua);
 +	if (ret)
 +		return ret;
 +
@@ -1006,6 +1050,11 @@ index 0000000..d441b9c
 +		val->intval = chip->fv_uv;
 +		mutex_unlock(&chip->lock);
 +		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
++		mutex_lock(&chip->lock);
++		val->intval = chip->iterm_ua;
++		mutex_unlock(&chip->lock);
++		return 0;
 +	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 +		mutex_lock(&chip->lock);
 +		val->intval = chip->behaviour;
@@ -1132,6 +1181,7 @@ index 0000000..d441b9c
 +	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 +	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
 +	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
++	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
 +	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 +	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
 +	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
@@ -1311,6 +1361,7 @@ index 0000000..d441b9c
 +	chip->fcc_max_ua = SMB5_FCC_MAX_UA;
 +	chip->fv_uv = 4400000;
 +	chip->fv_max_uv = SMB5_FV_MAX_SAFE_UV;
++	chip->iterm_ua = SMB5_ITERM_DEFAULT_UA;
 +	chip->temp_cold_dc = SMB5_TEMP_COLD_DC;
 +	chip->temp_cool_dc = SMB5_TEMP_COOL_DC;
 +	chip->temp_warm_dc = SMB5_TEMP_WARM_DC;
@@ -1353,6 +1404,10 @@ index 0000000..d441b9c
 +						SMB5_FV_MAX_SAFE_UV);
 +			chip->fv_uv = chip->fv_max_uv;
 +		}
++		if (chip->batt_info->charge_term_current_ua > 0)
++			chip->iterm_ua = clamp(chip->batt_info->charge_term_current_ua,
++					       SMB5_ITERM_MIN_UA,
++					       SMB5_ITERM_MAX_UA);
 +		if (chip->batt_info->temp_alert_min != INT_MIN) {
 +			chip->temp_cold_dc = chip->batt_info->temp_alert_min * 10;
 +			chip->temp_cool_dc = chip->temp_cold_dc + 50;
@@ -1362,6 +1417,10 @@ index 0000000..d441b9c
 +		if (chip->batt_info->temp_max != INT_MAX)
 +			chip->temp_hot_dc = chip->batt_info->temp_max * 10;
 +	}
++
++	/* Program float voltage and hardware ADC termination threshold */
++	smb5_write_fv(chip, chip->fv_uv);
++	smb5_write_iterm(chip, chip->iterm_ua);
 +
 +	/* Disarm hardware bark/bite watchdog and open USBIN OVP window */
 +	regmap_update_bits(chip->regmap, chip->base + SMB5_WD_CFG,

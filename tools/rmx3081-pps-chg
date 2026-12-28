@@ -7,7 +7,7 @@ USB-PD PPS (up to 5.0 A PPS -> ~10.0 A IBAT / ~43-48 W):
   1. Peak CC (2:1 charge pump, PM6150 inhibited)
   2. Factory Tbat thermal hysteresis ladder + SC8541 TDIE / PM6150 guards
   3. FFC terminal-voltage ceiling regulation (smooth PPS CV taper)
-  4. Clean handoff to PM6150 hardware CV finish (< 100 mA -> 100% Full)
+  4. Clean handoff to PM6150 hardware CV finish (< 250 mA @ 4.45 V -> 100% Full)
 
 Safety:
   - Hardware protections active on SC8541: BATOVP (4.70 V), VBUS_OVP (11.5 V),
@@ -57,7 +57,7 @@ DEFAULT_CFG = {
     "tdie_warn_c": 70.0,
     "tdie_hot_c": 76.0,
     "tdie_exit_c": 82.0,
-    "tpmic_exit_c": 75.0,
+    "tpmic_exit_c": 80.0,
     "wdt_enable": True,
     "poll_active_s": 0.4,
     "poll_idle_s": 2.0,

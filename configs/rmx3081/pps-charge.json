@@ -19,7 +19,7 @@
   "tdie_warn_c": 70.0,
   "tdie_hot_c": 76.0,
   "tdie_exit_c": 82.0,
-  "tpmic_exit_c": 75.0,
+  "tpmic_exit_c": 80.0,
   "wdt_enable": true,
   "poll_active_s": 0.4,
   "poll_idle_s": 2.0

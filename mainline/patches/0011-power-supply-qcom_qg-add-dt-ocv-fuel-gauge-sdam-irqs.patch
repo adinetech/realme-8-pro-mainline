@@ -11,7 +11,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
 --- a/drivers/power/supply/qcom_qg.c
 +++ b/drivers/power/supply/qcom_qg.c
-@@ -1,823 +1,1106 @@
+@@ -1,823 +1,1149 @@
  // SPDX-License-Identifier: GPL-2.0-only
  /*
 - * Copyright (c) 2025, Marc Lainez <marc.lainez@gmail.com>
@@ -185,6 +185,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -	time64_t ocv_time;
 -	bool batt_present;
 +	bool learn_active;
++	bool chg_full;
 +	int learn_start_bp;
 +	s64 learn_delta_uah;
  };
@@ -687,7 +688,8 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -	__le16 raw;
 +	struct power_supply_battery_info *info = chip->batt_info;
 +	int v_now, i_now, v_avg, i_avg, temp_dc = chip->last_temp_dc;
-+	int r_uohm, v_ocv_est, ocv_bp, taper_uv, term_ua, cutoff_uv;
++	int r_uohm, v_ocv_est, ocv_bp, fv_uv, taper_uv, full_v_uv, term_ua, cutoff_uv;
++	bool at_taper, hw_full;
 +	s64 dt_ms, total_ua_ms, delta_uah, ocv_uah, err_uah;
 +	s64 design_uah, min_full_uah, max_full_uah;
 +	u64 now_ns;
@@ -768,8 +770,22 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +		}
 +		if (chip->learn_active) {
 +			chip->learn_delta_uah += delta_uah;
-+			if (chip->learn_delta_uah < -50000LL)
++			if (chip->learn_delta_uah < -50000LL) {
 +				chip->learn_active = false;
++			} else if (chip->learn_delta_uah > chip->full_uah) {
++				/*
++				 * If a single continuous charge session puts
++				 * more real coulombs into the cell than the
++				 * stored full capacity (e.g. after raising FV),
++				 * lift full_uah immediately so SOC does not
++				 * pin prematurely.
++				 */
++				design_uah = info->charge_full_design_uah > 0 ?
++					     info->charge_full_design_uah : 4000000LL;
++				max_full_uah = div64_s64(design_uah * 105, 100);
++				chip->full_uah = min(chip->learn_delta_uah,
++						     max_full_uah);
++			}
 +		}
  	}
  
@@ -836,11 +852,18 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  
 -	*health = POWER_SUPPLY_HEALTH_GOOD;
 +		/* Full-charge CV taper convergence & capacity learning */
-+		taper_uv = info->constant_charge_voltage_max_uv > 0 ?
-+			   info->constant_charge_voltage_max_uv - 10000 :
-+			   info->voltage_max_design_uv - 10000;
++		fv_uv = info->constant_charge_voltage_max_uv > 0 ?
++			info->constant_charge_voltage_max_uv :
++			info->voltage_max_design_uv;
++		taper_uv = fv_uv - 20000;
++		full_v_uv = fv_uv - 60000;
 +		term_ua = info->charge_term_current_ua > 0 ?
 +			  info->charge_term_current_ua : QG_DEFAULT_TERM_UA;
++		at_taper = taper_uv > QG_VBAT_MIN_VALID_UV &&
++			   v_avg >= taper_uv && i_avg > 0 && i_avg <= term_ua;
++		hw_full = chip->chg_full && full_v_uv > QG_VBAT_MIN_VALID_UV &&
++			  v_avg >= full_v_uv && i_avg >= -50000 &&
++			  i_avg <= term_ua;
  
 -	if (info && qg->vbat_uv) {
 -		if (qg->vbat_uv < info->voltage_min_design_uv)
@@ -848,8 +871,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -		else if (qg->vbat_uv > info->voltage_max_design_uv)
 -			*health = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
 -	}
-+		if (taper_uv > QG_VBAT_MIN_VALID_UV &&
-+		    v_avg >= taper_uv && i_avg > 0 && i_avg < term_ua) {
++		if (at_taper || hw_full) {
 +			if (chip->learn_active && chip->learn_delta_uah > 0 &&
 +			    chip->learn_start_bp <= QG_LEARN_START_MAX_BP) {
 +				s64 span_bp = 10000LL - chip->learn_start_bp;
@@ -871,6 +893,10 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -	int ret;
 +				if (chip->full_uah == design_uah)
 +					chip->full_uah = implied_uah;
++				else if (implied_uah > chip->full_uah)
++					chip->full_uah = max(
++						div64_s64(chip->full_uah + implied_uah, 2),
++						min(chip->learn_delta_uah, max_full_uah));
 +				else
 +					chip->full_uah = div64_s64(chip->full_uah * 3 +
 +								   implied_uah, 4);
@@ -880,12 +906,20 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -		dev_warn_once(qg->dev, "Failed to read FIFO: %d\n", ret);
 +				chip->learn_active = false;
 +				dev_info(chip->dev,
-+					 "Learned full capacity: %lld uAh\n",
-+					 chip->full_uah);
++					 "Learned full capacity: %lld uAh (implied=%lld, delta=%lld)\n",
++					 chip->full_uah, implied_uah,
++					 chip->learn_delta_uah);
 +				qcom_qg_save_sdam_locked(chip, true);
 +			}
-+			chip->charge_uah += div64_s64(chip->full_uah -
-+						      chip->charge_uah, 10);
++			if (hw_full) {
++				s64 gap = chip->full_uah - chip->charge_uah;
++
++				chip->charge_uah += gap > 10000 ?
++						    div64_s64(gap, 2) : gap;
++			} else {
++				chip->charge_uah += div64_s64(chip->full_uah -
++							      chip->charge_uah, 4);
++			}
 +		}
  
 -	power_supply_changed(qg->psy);
@@ -1362,13 +1396,22 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -	int ret;
 +	struct qcom_qg_chip *chip = container_of(work, struct qcom_qg_chip,
 +						 monitor_work.work);
++	union power_supply_propval sup_status = { 0 };
++	bool chg_full = false;
 +	int cap, prev_cap, status, prev_status;
 +	bool notify = false;
++
++	if (!power_supply_get_property_from_supplier(chip->batt_psy,
++						     POWER_SUPPLY_PROP_STATUS,
++						     &sup_status) &&
++	    sup_status.intval == POWER_SUPPLY_STATUS_FULL)
++		chg_full = true;
  
 -	qg = devm_kzalloc_obj(dev, struct qcom_qg);
 -	if (!qg)
 -		return -ENOMEM;
 +	mutex_lock(&chip->lock);
++	chip->chg_full = chg_full;
 +	prev_cap = chip->last_reported_cap;
 +	if (!qcom_qg_fg_update_locked(chip) && chip->full_uah > 0) {
 +		cap = clamp_t(int,
