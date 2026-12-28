@@ -289,6 +289,8 @@ def main():
     pps_unsupported_latched = False
     pm_inhibited_by_us = False
     last_log_t = 0.0
+    last_pps_tx_t = 0.0
+    pps_keepalive_sign = -1
     pps_engaged = False
 
     def stop_cp(reason, new_mode="idle"):
@@ -444,6 +446,7 @@ def main():
                             time.sleep(0.25)
                             wr_sys(TCPM_DIR + "/voltage_now", str(pps_mv * 1000))
                             wr_sys(TCPM_DIR + "/current_now", str(pps_ma * 1000))
+                            last_pps_tx_t = time.monotonic()
                             time.sleep(0.3)
                             cp.init_svooc_2to1(wdt_enable=bool(cfg["wdt_enable"]))
                             time.sleep(0.1)
@@ -540,10 +543,22 @@ def main():
                 step = 160 if diff > 900 else (80 if diff > 400 else 20)
                 new_mv = min(max_mv, pps_mv + step)
 
+            # Explicit USB-PD PPS keepalive every 4.5s (< 10s tPPSRequest timeout):
+            # toggle +/-20 mV so tcpm always transmits a fresh Request(APDO) packet.
+            now_mono = time.monotonic()
+            if new_mv == pps_mv and (now_mono - last_pps_tx_t) >= 4.5:
+                delta = 20 * pps_keepalive_sign
+                pps_keepalive_sign = -pps_keepalive_sign
+                cand = max(7200, min(max_mv, pps_mv + delta))
+                if cand == pps_mv:
+                    cand = max(7200, min(max_mv, pps_mv - delta))
+                new_mv = cand
+
             if new_mv != pps_mv:
                 pps_mv = new_mv
                 try:
                     wr_sys(TCPM_DIR + "/voltage_now", str(pps_mv * 1000))
+                    last_pps_tx_t = now_mono
                 except OSError:
                     pass
 
