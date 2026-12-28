@@ -9,7 +9,7 @@ Snapdragon 720G / `SM7125`), running native **Ubuntu Server `24.04 LTS`**
 (`systemd` PID 1) on internal UFS with microSD fallback.
 
 - **Kernel base:** `sm7125-mainline/linux` (`sm7125-7.4.0-next-20261113`, commit `b609c8409`, `7.4.0-rc7-next-20261217-sm7125`)
-- **Latest release:** [GitHub Releases](https://github.com/adinetech/realme-8-pro-mainline/releases) (`Layer 14j`)
+- **Latest release:** [GitHub Releases](https://github.com/adinetech/realme-8-pro-mainline/releases) (`v0.2.0-linux-7.4`)
 - **Docs:** [Install Guide](INSTALL.md) · [Hardware & QHEE Notes](MAINLINE.md) · [Upstreaming Guide](UPSTREAMING.md) · [Contributing](CONTRIBUTING.md)
 
 ---
