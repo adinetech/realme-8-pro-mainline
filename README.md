@@ -91,9 +91,12 @@ docker run --rm --privileged --platform linux/arm64 \
   and `qcom,atoll-ab-idp` unlocks GPU ZAP, Wi-Fi, ADSP audio, and modem simultaneously.
 - **Upstream-style in-kernel battery & SMB5 charger stack (`0010`–`0014`):**
   Standard DT `simple-battery` 56-pt × 5-temp OCV curve + `R_int = 95 mΩ`,
-  in-kernel `qcom_qg` with `10A` ADC subtype (`sm7125-mainline/linux` PR #13 & #14),
+  in-kernel `qcom_qg` with `10A` ADC subtype (ready for `linux-pm`),
   monotonic coulomb counting, PMIC SDAM persistence, and DT-bound
   `qcom_smb5_charger` with true AC passthrough (`charge_control_*`).
+- **Upstream Linux submissions (live on `lore.kernel.org`):**
+  - `linux-sound` (`[PATCH v2]`): ASoC core `dai->driver->ops` NULL-pointer fix in `sound/soc/soc-dai.c` ([lore](https://lore.kernel.org/linux-sound/20261227124353.69535-1-hello@adinetech.com/))
+  - `linux-media` (`[PATCH 0/2]`): `hi846` PM runtime return & 4-lane mode validation fixes ([lore](https://lore.kernel.org/linux-media/20261227121031.66191-1-hello@adinetech.com/))
 - **Native `40–48 W` USB-PD PPS 2:1 Direct Charge-Pump (`Layer 14e`–`14j`):**
   Unlocks `9 V / 3 A` fixed PD (`0016`) and `SC8541` (`5-0065`) 2:1 direct
   charge-pump PPS fast charging over any standard 5 A PPS charger (`40.9 W`

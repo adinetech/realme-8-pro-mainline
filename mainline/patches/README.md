@@ -9,14 +9,14 @@ For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 | File | Summary | Upstream Status |
 | :--- | :--- | :--- |
 | `0002-mfd-qcom-pm8008-allow-regulator-only-without-irq.patch` | Allows `qcom-pm8008` regulator-only probe without IRQ | Upstreamable |
-| `0003-media-i2c-hi846-check-selected-mode-lane-table.patch` | Validates newly selected mode's lane table in `hi846` | Upstreamable (minor rework) |
-| `0004-media-i2c-hi846-clear-positive-pm-success.patch` | Clears positive `pm_runtime_get_if_in_use()` return | Upstreamable (best first fix) |
+| `0003-media-i2c-hi846-check-selected-mode-lane-table.patch` | Validates newly selected mode's lane table in `hi846` | Submitted (`linux-media` `[PATCH 2/2]`) |
+| `0004-media-i2c-hi846-clear-positive-pm-success.patch` | Clears positive `pm_runtime_get_if_in_use()` return | Submitted (`linux-media` `[PATCH 1/2]`) |
 | `0005-media-i2c-hi846-add-3264x2448-8mp-mode.patch` | Adds 4-lane `3264x2448` 8MP mode to `hi846` | Upstreamable |
 | `0006-bluetooth-hci-qca-reset-ibs-state-on-power-off.patch` | Resets WCN3990 IBS state on `qca_power_shutdown()` | Upstream backport (Birk Skyum) |
 | `0007-firmware-qcom-tzmem-blacklist-atoll-ab-for-rmx3081.patch` | Blacklists `qcom,atoll-ab` for RMX3081 ABL `dtbo[17]` | Upstreamable (RFC) |
-| `0008-asoc-aw88261-support-0x1852-and-dai-ops.patch` | `aw88261` PID `0x1852`, `dai_ops`, boost/reset fixes | Upstreamable (split first) |
+| `0008-asoc-aw88261-support-0x1852-and-dai-ops.patch` | `aw88261` PID `0x1852`, `dai_ops`, boost/reset fixes | Core `soc-dai.c` NULL fix submitted (`linux-sound` `[PATCH v2]`) |
 | `0009-drm-panel-add-samsung-ams643xy01.patch` | Samsung `AMS643XY01` OLED panel driver (Layer 12e wake fix) | Upstreamable after cleanup & binding |
-| `0010-power-supply-qcom_qg-support-10a-adc-subtype.patch` | Detects PM6150 `QG_ADC_IBAT_10A` (`0x04`) vs `5A` (`0x03`) LSB scaling | Submitted (`sm7125-mainline` PR #13 & #14) |
+| `0010-power-supply-qcom_qg-support-10a-adc-subtype.patch` | Detects PM6150 `QG_ADC_IBAT_10A` (`0x04`) vs `5A` (`0x03`) LSB scaling | Ready for `linux-pm` (`sm7125-mainline` PR #13/#14 closed → send upstream) |
 | `0011-power-supply-qcom_qg-add-dt-ocv-fuel-gauge-sdam-irqs.patch` | Upgrades `qcom_qg` with standard current sign, DT `battery.yaml` OCV/R_int fuel gauge, averaged S2 coulomb counting, load-scaled SDAM persistence, debounced empty cutoff, external-CP `Charging` status, and QG IRQs | Upstreamable (`sm7125-mainline` / `linux-next`) |
 | `0012-dt-bindings-power-supply-add-qcom-pm6150-charger.patch` | Adds `qcom,pm6150-charger.yaml` DT binding schema | Upstreamable with `0013` |
 | `0013-power-supply-add-qcom-pm6150-smb5-charger.patch` | Adds DT-bound in-kernel `qcom_smb5_charger` driver (IRQs, JEITA, `pm6150-thermal` die throttling, `tcpm` PD ICL sync, `current_now` 5× fix, `charge_behaviour`, `charge_control_*` AC passthrough) | Upstreamable (`linux-pm` / `sm7125-mainline`) |
