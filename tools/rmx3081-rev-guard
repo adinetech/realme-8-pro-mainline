@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""RMX3081 reverse USB-C powerbank guard with smooth OTG current throttling."""
+import glob
+import json
+import os
+import pathlib
+import time
+
+CONFIG_PATH = pathlib.Path("/etc/rmx3081/rev-charge.json")
+ROLE_PATH = pathlib.Path("/sys/class/typec/port0/power_role")
+VBUS_DEV_GLOB = "/sys/devices/platform/soc@0/c440000.spmi/spmi-0/0-00/*usb-vbus-regulator*"
+LOG_PATH = pathlib.Path("/tmp/rev_guard.log")
+PID_PATH = pathlib.Path("/tmp/rev_guard.pid")
+
+DEFAULTS = {
+    "enabled": True,
+    "max_current_ma": 3000,
+    "min_current_ma": 500,
+    "step_ma": 500,
+    "vbat_soft_mv": 3350,
+    "vbat_hard_mv": 3300,
+    "vbat_resume_mv": 3600,
+    "soc_floor": 10,
+    "tbat_soft_c": 43.0,
+    "tbat_hard_c": 45.0,
+    "tbat_resume_c": 42.0,
+    "tpmic_soft_c": 70.0,
+    "tpmic_hard_c": 75.0,
+    "tpmic_resume_c": 68.0,
+    "soft_cooldown_s": 10,
+    "hard_cooldown_s": 30,
+    "max_restarts": 10,
+    "poll_s": 1.0,
+}
+
+
+def rd(path, default=None):
+    try:
+        return pathlib.Path(path).read_text().strip()
+    except Exception:
+        return default
+
+
+def wr(path, val):
+    pathlib.Path(path).write_text(f"{val}\n")
+
+
+def find_pmic_tz():
+    for p in glob.glob("/sys/class/thermal/thermal_zone*"):
+        if rd(f"{p}/type") == "pm6150-thermal":
+            return f"{p}/temp"
+    return None
+
+
+def find_otg_limit_path():
+    for d in glob.glob(VBUS_DEV_GLOB):
+        p = pathlib.Path(d) / "otg_current_limit"
+        if p.exists():
+            return p
+    return None
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    if CONFIG_PATH.exists():
+        try:
+            user = json.loads(CONFIG_PATH.read_text())
+            if isinstance(user, dict):
+                cfg.update(user)
+        except Exception as e:
+            log(f"WARN invalid config {CONFIG_PATH}: {e}")
+    else:
+        try:
+            CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n")
+        except Exception:
+            pass
+    return cfg
+
+
+def log(msg):
+    ts = time.strftime("%H:%M:%S")
+    line = f"[{ts}] {msg}\n"
+    try:
+        with LOG_PATH.open("a") as f:
+            f.write(line)
+    except Exception:
+        pass
+    print(line, end="", flush=True)
+
+
+def main():
+    PID_PATH.write_text(f"{os.getpid()}\n")
+    pmic_tz = find_pmic_tz()
+    limit_path = find_otg_limit_path()
+    cfg = load_config()
+    cfg_mtime = CONFIG_PATH.stat().st_mtime if CONFIG_PATH.exists() else 0.0
+
+    log(
+        f"started hw_limit={'yes' if limit_path else 'no'} "
+        f"max={cfg['max_current_ma']}mA min={cfg['min_current_ma']}mA "
+        f"soft={cfg['vbat_soft_mv']}mV hard={cfg['vbat_hard_mv']}mV "
+        f"soc_floor={cfg['soc_floor']}% tbat={cfg['tbat_soft_c']}/{cfg['tbat_hard_c']}C "
+        f"tpmic={cfg['tpmic_soft_c']}/{cfg['tpmic_hard_c']}C"
+    )
+
+    paused_until = 0.0
+    paused_reason = None
+    last_step_t = 0.0
+    restarts = 0
+    n = 0
+
+    while True:
+        now = time.monotonic()
+        if CONFIG_PATH.exists():
+            mt = CONFIG_PATH.stat().st_mtime
+            if mt != cfg_mtime:
+                cfg_mtime = mt
+                cfg = load_config()
+                limit_path = find_otg_limit_path()
+                log(
+                    f"CONFIG RELOAD enabled={cfg['enabled']} "
+                    f"max={cfg['max_current_ma']}mA min={cfg['min_current_ma']}mA "
+                    f"soft={cfg['vbat_soft_mv']}mV hard={cfg['vbat_hard_mv']}mV "
+                    f"resume>={cfg['vbat_resume_mv']}mV soc_floor={cfg['soc_floor']}% "
+                    f"tbat={cfg['tbat_soft_c']}/{cfg['tbat_hard_c']}C "
+                    f"tpmic={cfg['tpmic_soft_c']}/{cfg['tpmic_hard_c']}C"
+                )
+
+        if not cfg.get("enabled", True):
+            time.sleep(max(0.5, float(cfg.get("poll_s", 1.0))))
+            continue
+
+        role = rd(ROLE_PATH, "")
+        vbat_mv = int(rd("/sys/class/power_supply/qcom_qg/voltage_now", "0")) / 1000.0
+        ocv_mv = int(rd("/sys/class/power_supply/qcom_qg/voltage_ocv", "0")) / 1000.0
+        ibat_ma = int(rd("/sys/class/power_supply/qcom_qg/current_now", "0")) / 1000.0
+        soc = int(rd("/sys/class/power_supply/qcom_qg/capacity", "100"))
+        tbat_c = int(rd("/sys/class/power_supply/qcom_qg/temp", "0")) / 10.0
+        tpmic_c = int(rd(pmic_tz, "0")) / 1000.0 if pmic_tz else 0.0
+        cur_ma = int(rd(limit_path, "0")) // 1000 if limit_path else 0
+        pwr_w = (vbat_mv * -ibat_ma) / 1e6
+
+        if paused_reason is not None:
+            if now >= paused_until:
+                if (
+                    restarts < int(cfg["max_restarts"])
+                    and soc > int(cfg["soc_floor"])
+                    and vbat_mv >= float(cfg["vbat_resume_mv"])
+                    and tbat_c <= float(cfg["tbat_resume_c"])
+                    and tpmic_c <= float(cfg["tpmic_resume_c"])
+                ):
+                    restarts += 1
+                    if limit_path:
+                        try:
+                            target_ma = min(int(cfg["max_current_ma"]), max(int(cfg["min_current_ma"]), 1500))
+                            wr(limit_path, target_ma * 1000)
+                        except Exception:
+                            pass
+                    log(
+                        f"RESTART #{restarts}/{cfg['max_restarts']} after {paused_reason} "
+                        f"(soc={soc}% vbat={vbat_mv:.0f}mV tbat={tbat_c:.1f}C tpmic={tpmic_c:.1f}C) -> source"
+                    )
+                    try:
+                        wr(ROLE_PATH, "source")
+                    except Exception as e:
+                        log(f"ERROR writing source: {e}")
+                    paused_reason = None
+                    last_step_t = now
+                elif n % 5 == 0:
+                    log(
+                        f"WAITING ({paused_reason}) soc={soc}% vbat={vbat_mv:.0f}mV "
+                        f"tbat={tbat_c:.1f}C tpmic={tpmic_c:.1f}C"
+                    )
+            n += 1
+            time.sleep(max(0.5, float(cfg.get("poll_s", 1.0))))
+            continue
+
+        if "[source]" in role:
+            hard_reason = None
+            hard_wait = 0
+            if soc <= int(cfg["soc_floor"]):
+                hard_reason = f"SOC {soc}% <= {cfg['soc_floor']}%"
+                hard_wait = 0
+            elif tbat_c >= float(cfg["tbat_hard_c"]):
+                hard_reason = f"Tbat {tbat_c:.1f}C >= {cfg['tbat_hard_c']}C"
+                hard_wait = int(cfg["hard_cooldown_s"])
+            elif tpmic_c >= float(cfg["tpmic_hard_c"]):
+                hard_reason = f"pm6150 {tpmic_c:.1f}C >= {cfg['tpmic_hard_c']}C"
+                hard_wait = int(cfg["hard_cooldown_s"])
+            elif vbat_mv > 0 and vbat_mv <= float(cfg["vbat_hard_mv"]):
+                hard_reason = f"HARD CUTOFF VBAT {vbat_mv:.0f}mV <= {cfg['vbat_hard_mv']}mV"
+                hard_wait = int(cfg["hard_cooldown_s"])
+
+            if hard_reason:
+                suffix = f", retry in {hard_wait}s" if hard_wait else " (permanent)"
+                log(f"{hard_reason} -> sink{suffix}")
+                try:
+                    wr(ROLE_PATH, "sink")
+                except Exception as e:
+                    log(f"ERROR writing sink: {e}")
+                if hard_wait:
+                    paused_reason = hard_reason
+                    paused_until = now + hard_wait
+                n += 1
+                time.sleep(max(0.5, float(cfg.get("poll_s", 1.0))))
+                continue
+
+            soft_reason = None
+            if vbat_mv > 0 and vbat_mv <= float(cfg["vbat_soft_mv"]):
+                soft_reason = f"VBAT {vbat_mv:.0f}mV <= {cfg['vbat_soft_mv']}mV"
+            elif tbat_c >= float(cfg["tbat_soft_c"]):
+                soft_reason = f"Tbat {tbat_c:.1f}C >= {cfg['tbat_soft_c']}C"
+            elif tpmic_c >= float(cfg["tpmic_soft_c"]):
+                soft_reason = f"pm6150 {tpmic_c:.1f}C >= {cfg['tpmic_soft_c']}C"
+
+            if soft_reason and (now - last_step_t) >= float(cfg["soft_cooldown_s"]):
+                if limit_path and cur_ma > int(cfg["min_current_ma"]):
+                    new_ma = max(int(cfg["min_current_ma"]), cur_ma - int(cfg["step_ma"]))
+                    wr(limit_path, new_ma * 1000)
+                    log(f"THROTTLE DOWN ({soft_reason}): {cur_ma}mA -> {new_ma}mA")
+                    last_step_t = now
+                else:
+                    log(f"THROTTLE PAUSE ({soft_reason}, at {cur_ma}mA) -> sink for {cfg['soft_cooldown_s']}s")
+                    try:
+                        wr(ROLE_PATH, "sink")
+                    except Exception as e:
+                        log(f"ERROR writing sink: {e}")
+                    paused_reason = soft_reason
+                    paused_until = now + int(cfg["soft_cooldown_s"])
+            elif (
+                not soft_reason
+                and limit_path
+                and cur_ma < int(cfg["max_current_ma"])
+                and vbat_mv >= float(cfg["vbat_resume_mv"]) - 100.0
+                and tbat_c < float(cfg["tbat_soft_c"]) - 1.0
+                and tpmic_c < float(cfg["tpmic_soft_c"]) - 2.0
+                and (now - last_step_t) >= float(cfg["soft_cooldown_s"])
+            ):
+                new_ma = min(int(cfg["max_current_ma"]), cur_ma + int(cfg["step_ma"]))
+                wr(limit_path, new_ma * 1000)
+                log(f"THROTTLE UP (healthy): {cur_ma}mA -> {new_ma}mA")
+                last_step_t = now
+            elif n % 5 == 0:
+                lim_str = f" lim={cur_ma}mA" if limit_path else ""
+                log(
+                    f"SOURCE soc={soc}% vbat={vbat_mv:.0f}mV ocv={ocv_mv:.0f}mV "
+                    f"sag={ocv_mv-vbat_mv:.0f}mV ibat={ibat_ma:.0f}mA P={pwr_w:.2f}W"
+                    f"{lim_str} tbat={tbat_c:.1f}C tpmic={tpmic_c:.1f}C"
+                )
+        n += 1
+        time.sleep(max(0.5, float(cfg.get("poll_s", 1.0))))
+
+
+if __name__ == "__main__":
+    main()

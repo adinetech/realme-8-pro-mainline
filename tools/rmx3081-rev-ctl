@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""CLI control for RMX3081 reverse USB-C powerbank mode and guard thresholds."""
+import glob
+import json
+import pathlib
+import sys
+
+CONFIG_PATH = pathlib.Path("/etc/rmx3081/rev-charge.json")
+ROLE_PATH = pathlib.Path("/sys/class/typec/port0/power_role")
+VBUS_DEV_GLOB = "/sys/devices/platform/soc@0/c440000.spmi/spmi-0/0-00/*usb-vbus-regulator*"
+LOG_PATH = pathlib.Path("/tmp/rev_guard.log")
+
+
+def rd(p, default=""):
+    try:
+        return pathlib.Path(p).read_text().strip()
+    except Exception:
+        return default
+
+
+def find_limit():
+    for d in glob.glob(VBUS_DEV_GLOB):
+        p = pathlib.Path(d) / "otg_current_limit"
+        if p.exists():
+            return p
+    return None
+
+
+def load_cfg():
+    if CONFIG_PATH.exists():
+        return json.loads(CONFIG_PATH.read_text())
+    return {}
+
+
+def save_cfg(cfg):
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n")
+
+
+def status():
+    lp = find_limit()
+    role = rd(ROLE_PATH, "unknown")
+    soc = rd("/sys/class/power_supply/qcom_qg/capacity", "?")
+    vbat = int(rd("/sys/class/power_supply/qcom_qg/voltage_now", "0")) / 1000.0
+    ocv = int(rd("/sys/class/power_supply/qcom_qg/voltage_ocv", "0")) / 1000.0
+    ibat = int(rd("/sys/class/power_supply/qcom_qg/current_now", "0")) / 1000.0
+    tbat = int(rd("/sys/class/power_supply/qcom_qg/temp", "0")) / 10.0
+    lim = f"{int(rd(lp, '0')) // 1000} mA" if lp else "unavailable (needs layer14i)"
+    print(f"power_role:   {role}")
+    print(f"otg_limit:    {lim}")
+    print(f"battery:      {soc}%  vbat={vbat:.0f}mV  ocv={ocv:.0f}mV  sag={ocv-vbat:.0f}mV  ibat={ibat:.0f}mA  tbat={tbat:.1f}C")
+    print(f"config:       {CONFIG_PATH}")
+    print(json.dumps(load_cfg(), indent=2))
+
+
+def usage():
+    print(
+        "Usage: rmx3081-rev-ctl <cmd>\n"
+        "  status                  Show live role, OTG limit, battery, and config\n"
+        "  on | source             Enable reverse charging (power_role=source)\n"
+        "  off | sink              Stop reverse charging (power_role=sink)\n"
+        "  limit <mA>              Set live OTG limit (500..3000 mA, 500 mA steps)\n"
+        "  set <key> <value>       Update /etc/rmx3081/rev-charge.json (live reload)\n"
+        "  log [n]                 Tail /tmp/rev_guard.log"
+    )
+
+
+def main():
+    if len(sys.argv) < 2:
+        status()
+        return
+    cmd = sys.argv[1]
+    if cmd == "status":
+        status()
+    elif cmd in ("on", "source"):
+        ROLE_PATH.write_text("source\n")
+        print("power_role -> source")
+    elif cmd in ("off", "sink"):
+        ROLE_PATH.write_text("sink\n")
+        print("power_role -> sink")
+    elif cmd == "limit" and len(sys.argv) == 3:
+        lp = find_limit()
+        if not lp:
+            sys.exit("otg_current_limit sysfs not found (flash layer14i kernel)")
+        ma = int(sys.argv[2])
+        lp.write_text(f"{ma * 1000}\n")
+        print(f"otg_current_limit -> {int(rd(lp)) // 1000} mA")
+    elif cmd == "set" and len(sys.argv) == 4:
+        cfg = load_cfg()
+        k, v = sys.argv[2], sys.argv[3]
+        if v.lower() in ("true", "false"):
+            val = v.lower() == "true"
+        else:
+            try:
+                val = int(v)
+            except ValueError:
+                val = float(v)
+        cfg[k] = val
+        save_cfg(cfg)
+        print(f"set {k} = {val} (auto-reloaded by rmx3081-rev-guard)")
+    elif cmd == "log":
+        n = int(sys.argv[2]) if len(sys.argv) == 3 else 20
+        if LOG_PATH.exists():
+            lines = LOG_PATH.read_text().splitlines()
+            print("\n".join(lines[-n:]))
+    else:
+        usage()
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
