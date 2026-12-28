@@ -47,10 +47,11 @@ index 0ef0212..f9e8a74 100644
  		pm6150_vbus: usb-vbus-regulator@1100 {
  			compatible = "qcom,pm6150-vbus-reg",
  				     "qcom,pm8150b-vbus-reg";
-@@ -131,6 +154,18 @@
+@@ -130,6 +153,18 @@
+ 				reg = <ADC5_DIE_TEMP>;
  				label = "die_temp";
  			};
- 
++
 +			channel@7 {
 +				reg = <ADC5_USB_IN_I>;
 +				label = "usb_in_i";
@@ -62,28 +63,9 @@ index 0ef0212..f9e8a74 100644
 +				label = "usb_in_v";
 +				qcom,pre-scaling = <1 16>;
 +			};
-+
- 			bat_therm@4a {
- 				reg = <ADC5_BAT_THERM_100K_PU>;
- 				label = "bat_therm";
-@@ -162,6 +197,17 @@
- 			compatible = "qcom,pm6150-qg";
- 			reg = <0x4800>;
+ 		};
  
-+			interrupts = <0x0 0x48 0x0 IRQ_TYPE_EDGE_BOTH>,
-+				     <0x0 0x48 0x1 IRQ_TYPE_EDGE_BOTH>,
-+				     <0x0 0x48 0x2 IRQ_TYPE_EDGE_RISING>,
-+				     <0x0 0x48 0x3 IRQ_TYPE_EDGE_RISING>,
-+				     <0x0 0x48 0x4 IRQ_TYPE_EDGE_RISING>;
-+			interrupt-names = "qg-batt-missing",
-+					  "qg-vbat-low",
-+					  "qg-vbat-empty",
-+					  "qg-fifo-done",
-+					  "qg-good-ocv";
-+
- 			io-channels = <&pm6150_adc ADC5_BAT_THERM_100K_PU>,
- 				      <&pm6150_adc ADC5_BAT_ID_100K_PU>;
- 			io-channel-names = "batt-therm",
+ 		pm6150_adc_tm: adc-tm@3500 {
 -- 
 2.54.1
 

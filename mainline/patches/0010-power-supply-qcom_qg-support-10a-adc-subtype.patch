@@ -1,82 +1,78 @@
-From 11d5b7220468c8bccb39304bfb4914157aec7986 Mon Sep 17 00:00:00 2001
 From: Adine Vikash <hello@adinetech.com>
-Date: Sun, 27 Dec 2026 09:59:50 +0000
-Subject: [PATCH 10/14] power: supply: qcom_qg: detect 5A vs 10A QG ADC subtype
+Subject: [PATCH] power: supply: qcom_qg: detect 5A vs 10A QG ADC subtype
 
 PM6150 Qualcomm Fuel Gauge (QGAUGE) hardware ships in two current-ADC
 subtypes reported in PERPH_SUBTYPE (offset 0x05):
   - 0x03 (QG_ADC_IBAT_5A):  152.588 uA/LSB (+/-5 A full-scale)
   - 0x04 (QG_ADC_IBAT_10A): 305.176 uA/LSB (+/-10 A full-scale)
 
-qcom_qg_get_current() previously hardcoded 152588 nA/LSB, causing
-devices with the 10A subtype (such as Realme 8 Pro / RMX3081, where reg
-0x4805 = 0x04) to report half of the true battery current.
-
-Read PERPH_SUBTYPE during probe and select the matching LSB multiplier.
+Rebased onto Linux 7.4 qcom_qg.c.
 
 Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
- drivers/power/supply/qcom_qg.c | 19 ++++++++++++++++++-
- 1 file changed, 18 insertions(+), 1 deletion(-)
-
-diff --git a/drivers/power/supply/qcom_qg.c b/drivers/power/supply/qcom_qg.c
-index 0bd3d73..1993470 100644
 --- a/drivers/power/supply/qcom_qg.c
 +++ b/drivers/power/supply/qcom_qg.c
-@@ -14,6 +14,12 @@
- #include <linux/power_supply.h>
- #include <linux/regmap.h>
- 
-+/* Peripheral identification */
-+#define QG_PERPH_SUBTYPE_REG		0x05
-+#define QG_ADC_IBAT_5A			0x03
-+#define QG_ADC_IBAT_5A_LSB_NA		152588
-+#define QG_ADC_IBAT_10A_LSB_NA		305176
-+
- /* BATT offsets */
- #define QG_S2_NORMAL_AVG_V_DATA0_REG	0x80 /* 2-byte 0x80-0x81 */
- #define QG_S2_NORMAL_AVG_I_DATA0_REG	0x82 /* 2-byte 0x82-0x83 */
-@@ -28,6 +34,7 @@ struct qcom_qg_chip {
+@@ -84,6 +84,7 @@
  	struct device *dev;
  	struct regmap *regmap;
  	unsigned int base;
-+	unsigned int curr_lsb_na;
++	s64 curr_lsb_na;
  
- 	struct iio_channel *batt_therm_chan;
+ 	struct power_supply *psy;
+ 	struct power_supply_battery_info *batt_info;
+@@ -106,13 +107,18 @@
+ 	return div_u64(194637ULL * raw, 1000);
+ }
  
-@@ -50,7 +57,7 @@ static int qcom_qg_get_current(struct qcom_qg_chip *chip, u8 offset, int *val)
- 	}
+-static inline int qg_raw_to_ua(s16 raw)
++#define QG_PERPH_SUBTYPE_REG		0x05
++#define QG_ADC_IBAT_5A			0x03
++#define QG_ADC_IBAT_5A_LSB_NA		152588LL
++#define QG_ADC_IBAT_10A_LSB_NA		305176LL
++
++static inline int qg_raw_to_ua(struct qcom_qg *qg, s16 raw)
+ {
+ 	/*
+ 	 * Hardware convention: positive = discharge, negative = charge.
+ 	 * Power supply class convention (ABI): positive = charge.
+ 	 */
+-	return -div_s64(152588LL * raw, 1000);
++	return -div_s64(qg->curr_lsb_na * raw, 1000);
+ }
  
- 	temp = (s16)(readval[1] << 8 | readval[0]);
--	*val = div_s64((s64)temp * 152588, 1000);
-+	*val = div_s64((s64)temp * chip->curr_lsb_na, 1000);
+ static int qg_read16(struct qcom_qg *qg, unsigned int reg, u16 *val)
+@@ -195,7 +201,7 @@
+ 	if (ret)
+ 		return ret;
  
+-	*ibat_ua = qg_raw_to_ua((s16)raw);
++	*ibat_ua = qg_raw_to_ua(qg, (s16)raw);
  	return 0;
  }
-@@ -207,6 +214,7 @@ static int qcom_qg_probe(struct platform_device *pdev)
- 	struct qcom_qg_chip *chip;
- 	struct power_supply_config psy_cfg = {};
- 	int ret;
-+	unsigned int subtype;
  
- 	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
- 	if (!chip)
-@@ -226,6 +234,15 @@ static int qcom_qg_probe(struct platform_device *pdev)
- 		return dev_err_probe(chip->dev, ret,
- 				     "Couldn't read base address\n");
+@@ -579,7 +585,7 @@
+ 		ret = qg_read16(qg, QG_S2_NORMAL_AVG_I, &raw);
+ 		if (ret)
+ 			return ret;
+-		val->intval = qg_raw_to_ua((s16)raw);
++		val->intval = qg_raw_to_ua(qg, (s16)raw);
+ 		return 0;
+ 	}
  
-+	ret = regmap_read(chip->regmap, chip->base + QG_PERPH_SUBTYPE_REG,
-+			  &subtype);
-+	if (ret < 0)
-+		return dev_err_probe(chip->dev, ret,
-+				     "Couldn't read QG peripheral subtype\n");
+@@ -673,6 +679,16 @@
+ 				     "Unexpected peripheral type: 0x%02x",
+ 				     perph_type);
+ 
++	{
++		unsigned int subtype = QG_ADC_IBAT_5A;
 +
-+	chip->curr_lsb_na = (subtype == QG_ADC_IBAT_5A) ?
-+			    QG_ADC_IBAT_5A_LSB_NA : QG_ADC_IBAT_10A_LSB_NA;
++		ret = regmap_read(qg->regmap, qg->base + QG_PERPH_SUBTYPE_REG, &subtype);
++		if (ret)
++			return dev_err_probe(dev, ret, "Failed to read peripheral subtype");
++		qg->curr_lsb_na = (subtype == QG_ADC_IBAT_5A) ?
++				  QG_ADC_IBAT_5A_LSB_NA : QG_ADC_IBAT_10A_LSB_NA;
++	}
 +
- 	/* ADC for thermal channel */
- 	chip->batt_therm_chan = devm_iio_channel_get(chip->dev, "batt-therm");
- 	if (IS_ERR(chip->batt_therm_chan))
--- 
-2.54.1
-
+ 	ret = qg_read_battery_present(qg, &qg->batt_present);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret,

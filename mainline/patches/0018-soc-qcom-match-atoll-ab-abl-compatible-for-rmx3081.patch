@@ -1,0 +1,58 @@
+From: Adine Vikash <hello@adinetech.com>
+Subject: [PATCH] soc: qcom: match qcom,atoll-ab for RMX3081 ABL dtbo[17] overlay
+
+On Realme 8 Pro (RMX3081 / SM7125), stock ABL applies dtbo[17] at boot
+and overwrites root /compatible from "realme,rmx3081", "qcom,sm7125" to
+"qcom,atoll-ab-idp", "qcom,atoll-ab", "qcom,idp".
+
+In Linux 7.4, UBWC config lookup moved into drivers/soc/qcom/ubwc_config.c
+via of_machine_get_match_data(). Without "qcom,atoll-ab" / "qcom,atoll-ab-idp"
+matching SM7125's ubwc_2_0_hbb14 config, msm-mdss and Adreno 618 GPU fail
+probe with -EINVAL.
+
+Add "qcom,atoll-ab" and "qcom,atoll-ab-idp" alongside "qcom,sm7125" in
+ubwc_config.c, qcom_pd_mapper.c, and cpufreq-dt-platdev.c.
+
+Signed-off-by: Adine Vikash <hello@adinetech.com>
+---
+ drivers/cpufreq/cpufreq-dt-platdev.c | 2 ++
+ drivers/soc/qcom/qcom_pd_mapper.c    | 2 ++
+ drivers/soc/qcom/ubwc_config.c       | 2 ++
+ 3 files changed, 6 insertions(+)
+
+diff --git a/drivers/cpufreq/cpufreq-dt-platdev.c b/drivers/cpufreq/cpufreq-dt-platdev.c
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -181,6 +181,8 @@
+ 	{ .compatible = "qcom,sm6150", },
+ 	{ .compatible = "qcom,sm6350", },
+ 	{ .compatible = "qcom,sm6375", },
++	{ .compatible = "qcom,atoll-ab", },
++	{ .compatible = "qcom,atoll-ab-idp", },
+ 	{ .compatible = "qcom,sm7125", },
+ 	{ .compatible = "qcom,sm7225", },
+ 	{ .compatible = "qcom,sm7325", },
+diff --git a/drivers/soc/qcom/qcom_pd_mapper.c b/drivers/soc/qcom/qcom_pd_mapper.c
+--- a/drivers/soc/qcom/qcom_pd_mapper.c
++++ b/drivers/soc/qcom/qcom_pd_mapper.c
+@@ -687,6 +687,8 @@
+ 	{ .compatible = "qcom,sm6115", .data = sm6115_domains, },
+ 	{ .compatible = "qcom,sm6125", .data = sm6115_domains, },
+ 	{ .compatible = "qcom,sm6350", .data = sm6350_domains, },
++	{ .compatible = "qcom,atoll-ab", .data = sc7180_domains, },
++	{ .compatible = "qcom,atoll-ab-idp", .data = sc7180_domains, },
+ 	{ .compatible = "qcom,sm7125", .data = sc7180_domains, },
+ 	{ .compatible = "qcom,sm7150", .data = sm7150_domains, },
+ 	{ .compatible = "qcom,sm7225", .data = sm6350_domains, },
+diff --git a/drivers/soc/qcom/ubwc_config.c b/drivers/soc/qcom/ubwc_config.c
+--- a/drivers/soc/qcom/ubwc_config.c
++++ b/drivers/soc/qcom/ubwc_config.c
+@@ -166,6 +166,8 @@
+ 	{ .compatible = "qcom,sm6150", .data = &ubwc_2_0_hbb14, },
+ 	{ .compatible = "qcom,sm6350", .data = &ubwc_2_0_hbb14, },
+ 	{ .compatible = "qcom,sm6375", .data = &ubwc_2_0_hbb14, },
++	{ .compatible = "qcom,atoll-ab", .data = &ubwc_2_0_hbb14, },
++	{ .compatible = "qcom,atoll-ab-idp", .data = &ubwc_2_0_hbb14, },
+ 	{ .compatible = "qcom,sm7125", .data = &ubwc_2_0_hbb14, },
+ 	{ .compatible = "qcom,sm7150", .data = &ubwc_2_0_hbb14, },
+ 	{ .compatible = "qcom,sm7225", .data = &ubwc_2_0_hbb14, },

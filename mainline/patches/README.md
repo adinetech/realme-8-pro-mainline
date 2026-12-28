@@ -1,7 +1,7 @@
 # Kernel Patch Series (`mainline/patches/`)
 
-Applied idempotently against `sm7125-mainline/linux` (`6.14.7`, commit
-`d7ab6144b`) by [`mainline/build_boot.sh`](../build_boot.sh).
+Applied idempotently against `sm7125-mainline/linux` (`sm7125-7.4.0-next-20261113`,
+commit `b609c8409`) by [`mainline/build_boot.sh`](../build_boot.sh).
 
 For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 [UPSTREAMING.md](../../UPSTREAMING.md).
@@ -12,7 +12,6 @@ For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 | `0003-media-i2c-hi846-check-selected-mode-lane-table.patch` | Validates newly selected mode's lane table in `hi846` | Submitted (`linux-media` `[PATCH 2/2]`) |
 | `0004-media-i2c-hi846-clear-positive-pm-success.patch` | Clears positive `pm_runtime_get_if_in_use()` return | Submitted (`linux-media` `[PATCH 1/2]`) |
 | `0005-media-i2c-hi846-add-3264x2448-8mp-mode.patch` | Adds 4-lane `3264x2448` 8MP mode to `hi846` | Upstreamable |
-| `0006-bluetooth-hci-qca-reset-ibs-state-on-power-off.patch` | Resets WCN3990 IBS state on `qca_power_shutdown()` | Upstream backport (Birk Skyum) |
 | `0007-firmware-qcom-tzmem-blacklist-atoll-ab-for-rmx3081.patch` | Blacklists `qcom,atoll-ab` for RMX3081 ABL `dtbo[17]` | Keep in-repo (ABL workaround) |
 | `0008-asoc-aw88261-support-0x1852-and-dai-ops.patch` | `aw88261` PID `0x1852`, `dai_ops`, boost/reset fixes | Core `soc-dai.c` NULL fix submitted (`linux-sound` `[PATCH v2]`) |
 | `0009-drm-panel-add-samsung-ams643xy01.patch` | Samsung `AMS643XY01` OLED panel driver (Layer 12e wake fix) | Upstreamable after cleanup & binding |
@@ -24,6 +23,6 @@ For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 | `0015-wifi-ath10k-set-pmf-peer-flag-on-wcn3990.patch` | Sets `WMI_TLV_PEER_PMF` on `WCN3990` even when `firmware-5.bin` omits `mfp` bit (fixes WPA3/PMF `ADDBA` `102 ms` TX stalls) | Upstream backport (Shunsuke Nagashima / `ath-next`) |
 | `0016-power-supply-add-bq2597x-pd-ovp-init.patch` | Arms RMX3081 (`20711`) `5-0065` (`SC8541`) charge-pump / OVP switch in PD/QC bypass mode (`0x06=0x46`, `0x0e=0x24`, `0x0f` untouched) so native 9 V USB-PD passes through to `PM6150` | Device-specific / keep in-repo |
 | `0017-regulator-qcom-usb-vbus-add-otg-current-limit-sysfs.patch` | Exposes writable `otg_current_limit` (`500 mA` steps, clamped to DT `[min_uA, max_uA]`) and read-only `otg_enabled` sysfs attributes on `qcom-usb-vbus-regulator` for live reverse-charging throttling | Keep in-repo (custom sysfs) |
+| `0018-soc-qcom-match-atoll-ab-abl-compatible-for-rmx3081.patch` | Matches Realme ABL `dtbo[17]` `qcom,atoll-ab` / `qcom,atoll-ab-idp` root compatible in `7.4` `ubwc_config.c`, `qcom_pd_mapper.c`, and `cpufreq-dt-platdev.c` | Keep in-repo (ABL workaround) |
 
-*(Former `0001-power-supply-qcom_qg-expose-scope-device.patch` was removed now
-that in-kernel `qcom_qg` owns the single canonical `SCOPE=System` battery PSY.)*
+*(Former `0001` was removed when in-kernel `qcom_qg` took ownership of the single `SCOPE=System` battery PSY; former `0006` (`hci_qca` IBS reset) was dropped after merging upstream in Linux `7.4`.)*

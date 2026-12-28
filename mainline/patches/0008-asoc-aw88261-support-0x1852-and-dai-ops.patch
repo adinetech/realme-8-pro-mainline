@@ -33,7 +33,7 @@ diff --git a/sound/soc/codecs/aw88261.c b/sound/soc/codecs/aw88261.c
  	if (aw88261->frcset_en == AW88261_FRCSET_ENABLE) {
  		/* set FORCE_PWM */
  		regmap_update_bits(aw88261->regmap, AW88261_BSTCTRL3_REG,
-@@ -668,7 +671,9 @@
+@@ -660,7 +663,9 @@ static void aw88261_start_pa(struct aw88261 *aw88261, bool enable)
  	int ret, i;
  
  	for (i = 0; i < AW88261_START_RETRIES; i++) {
@@ -42,32 +42,18 @@ diff --git a/sound/soc/codecs/aw88261.c b/sound/soc/codecs/aw88261.c
 +					 aw88261->phase_sync ||
 +					 aw88261->aw_pa->chip_id == AW88261_CHIP_ID_1852);
  		if (ret) {
- 			dev_err(aw88261->aw_pa->dev, "fw update failed, cnt:%d\n", i);
- 			continue;
-@@ -710,10 +715,13 @@
- 			AW88261_START_WORK_DELAY_MS);
- }
- 
-+static const struct snd_soc_dai_ops aw88261_dai_ops = {};
-+
- static struct snd_soc_dai_driver aw88261_dai[] = {
- 	{
- 		.name = "aw88261-aif",
- 		.id = 1,
-+		.ops = &aw88261_dai_ops,
- 		.playback = {
- 			.stream_name = "Speaker_Playback",
- 			.channels_min = 1,
-@@ -1198,7 +1206,7 @@
+ 			dev_dbg(aw88261->aw_pa->dev,
+ 				"aw88261_reg_update failed, cnt:%d, ret:%d\n", i, ret);
+@@ -1386,7 +1391,7 @@ static int aw88261_dev_init(struct aw88261 *aw88261, struct i2c_client *i2c,
  		dev_err(&i2c->dev, "%s read chipid error. ret = %d", __func__, ret);
  		return ret;
  	}
 -	if (chip_id != AW88261_CHIP_ID) {
 +	if (chip_id != AW88261_CHIP_ID && chip_id != AW88261_CHIP_ID_1852) {
- 		dev_err(&i2c->dev, "unsupported device");
+ 		dev_err(&i2c->dev, "unsupported device id = %x", chip_id);
  		return -ENXIO;
  	}
-@@ -1213,7 +1221,7 @@
+@@ -1400,7 +1408,7 @@ static int aw88261_dev_init(struct aw88261 *aw88261, struct i2c_client *i2c,
  	aw_dev->i2c = i2c;
  	aw_dev->regmap = regmap;
  	aw_dev->dev = &i2c->dev;

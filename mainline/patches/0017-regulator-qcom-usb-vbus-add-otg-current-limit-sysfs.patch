@@ -1,20 +1,19 @@
 From: Adine Vikash <hello@adinetech.com>
 Subject: [PATCH] regulator: qcom_usb_vbus: expose runtime otg_current_limit sysfs
 
-Add writable otg_current_limit (uA, 500 mA steps clamped to DT
-constraints) and read-only otg_enabled sysfs attributes on the
-qcom-usb-vbus-regulator platform device so userspace can dynamically
-throttle reverse USB-C OTG output current based on battery voltage sag
-and thermals without toggling power_role.
+Add writable otg_current_limit (uA, clamped to DT constraints) and
+read-only otg_enabled sysfs attributes on the qcom-usb-vbus-regulator
+platform device so userspace can dynamically throttle reverse USB-C OTG
+output current based on battery voltage sag and thermals without
+toggling power_role.
+
+Rebased onto Linux 7.4 per-PMIC struct qcom_usb_vbus_reg_data.
 
 Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
- drivers/regulator/qcom_usb_vbus-regulator.c | 98 +++++++++++++++++++++
- 1 file changed, 98 insertions(+)
-
 --- a/drivers/regulator/qcom_usb_vbus-regulator.c
 +++ b/drivers/regulator/qcom_usb_vbus-regulator.c
-@@ -7,6 +7,7 @@
+@@ -10,6 +10,7 @@
  #include <linux/of.h>
  #include <linux/platform_device.h>
  #include <linux/regulator/driver.h>
@@ -22,24 +21,26 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  #include <linux/regulator/of_regulator.h>
  #include <linux/regmap.h>
  
-@@ -24,6 +25,13 @@
- 	500000, 1000000, 1500000, 2000000, 2500000, 3000000,
+@@ -47,6 +48,14 @@
+ 	const struct regulator_ops *ops;
  };
  
 +struct qcom_usb_vbus_data {
 +	struct regmap *regmap;
++	const struct qcom_usb_vbus_reg_data *reg_data;
 +	u32 base;
 +	int min_ua;
 +	int max_ua;
 +};
 +
- static const struct regulator_ops qcom_usb_vbus_reg_ops = {
- 	.enable = regulator_enable_regmap,
- 	.disable = regulator_disable_regmap,
-@@ -41,9 +49,83 @@
- 	.n_current_limits = ARRAY_SIZE(curr_table),
+ static const unsigned int pm8150b_curr_table[] = {
+ 	500000, 1000000, 1500000, 2000000, 2500000, 3000000,
  };
- 
+@@ -123,11 +132,88 @@
+ 	.n_voltages = ARRAY_SIZE(pm4125_vboost_table),
+ 	.ops = &qcom_usb_vbus_pm4125_reg_ops,
+ };
++
 +static ssize_t otg_current_limit_show(struct device *dev,
 +				      struct device_attribute *attr, char *buf)
 +{
@@ -47,18 +48,19 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	unsigned int val = 0;
 +	int ret;
 +
-+	if (!vdata)
++	if (!vdata || !vdata->reg_data->curr_table)
 +		return -ENODEV;
 +
-+	ret = regmap_read(vdata->regmap, vdata->base + OTG_CURRENT_LIMIT_CFG, &val);
++	ret = regmap_read(vdata->regmap,
++			  vdata->base + vdata->reg_data->csel_reg, &val);
 +	if (ret < 0)
 +		return ret;
 +
-+	val &= OTG_CURRENT_LIMIT_MASK;
-+	if (val >= ARRAY_SIZE(curr_table))
-+		val = ARRAY_SIZE(curr_table) - 1;
++	val &= vdata->reg_data->csel_mask;
++	if (val >= vdata->reg_data->n_current_limits)
++		val = vdata->reg_data->n_current_limits - 1;
 +
-+	return sysfs_emit(buf, "%u\n", curr_table[val]);
++	return sysfs_emit(buf, "%u\n", vdata->reg_data->curr_table[val]);
 +}
 +
 +static ssize_t otg_current_limit_store(struct device *dev,
@@ -69,7 +71,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	unsigned int ua, idx = 0;
 +	int ret, i;
 +
-+	if (!vdata)
++	if (!vdata || !vdata->reg_data->curr_table)
 +		return -ENODEV;
 +
 +	ret = kstrtouint(buf, 0, &ua);
@@ -81,13 +83,14 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	if (vdata->max_ua > 0 && ua > (unsigned int)vdata->max_ua)
 +		ua = vdata->max_ua;
 +
-+	for (i = 0; i < ARRAY_SIZE(curr_table); i++) {
-+		if (curr_table[i] <= ua)
++	for (i = 0; i < vdata->reg_data->n_current_limits; i++) {
++		if (vdata->reg_data->curr_table[i] <= ua)
 +			idx = i;
 +	}
-+
-+	ret = regmap_update_bits(vdata->regmap, vdata->base + OTG_CURRENT_LIMIT_CFG,
-+				 OTG_CURRENT_LIMIT_MASK, idx);
+ 
++	ret = regmap_update_bits(vdata->regmap,
++				 vdata->base + vdata->reg_data->csel_reg,
++				 vdata->reg_data->csel_mask, idx);
 +	if (ret < 0)
 +		return ret;
 +
@@ -105,7 +108,8 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	if (!vdata)
 +		return -ENODEV;
 +
-+	ret = regmap_read(vdata->regmap, vdata->base + CMD_OTG, &val);
++	ret = regmap_read(vdata->regmap,
++			  vdata->base + vdata->reg_data->cmd_otg, &val);
 +	if (ret < 0)
 +		return ret;
 +
@@ -116,17 +120,26 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  static int qcom_usb_vbus_regulator_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
+ 	const struct qcom_usb_vbus_reg_data *data;
 +	struct qcom_usb_vbus_data *vdata;
  	struct regulator_dev *rdev;
+ 	struct regulator_desc *rdesc;
  	struct regmap *regmap;
- 	struct regulator_config config = { };
-@@ -87,6 +168,21 @@
- 	/* Disable HW logic for VBUS enable */
- 	regmap_update_bits(regmap, base + OTG_CFG, OTG_EN_SRC_CFG, 0);
+@@ -194,8 +280,28 @@
+ 	}
  
+ 	/* Disable HW logic for VBUS enable */
+-	return regmap_update_bits(regmap, base + data->otg_cfg,
+-				  data->otg_en_src_cfg, 0);
++	ret = regmap_update_bits(regmap, base + data->otg_cfg,
++				 data->otg_en_src_cfg, 0);
++	if (ret < 0)
++		return ret;
++
 +	vdata = devm_kzalloc(dev, sizeof(*vdata), GFP_KERNEL);
 +	if (vdata) {
 +		vdata->regmap = regmap;
++		vdata->reg_data = data;
 +		vdata->base = base;
 +		vdata->min_ua = init_data->constraints.min_uA;
 +		vdata->max_ua = init_data->constraints.max_uA;
@@ -139,6 +152,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +			dev_warn(dev, "failed to create otg_enabled sysfs: %d\n", ret);
 +	}
 +
- 	return 0;
++	return 0;
  }
  
+ static const struct of_device_id qcom_usb_vbus_regulator_match[] = {

@@ -46,14 +46,14 @@ diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
 index fca729f..8c4e1b2 100644
 --- a/drivers/power/supply/Makefile
 +++ b/drivers/power/supply/Makefile
-@@ -120,6 +120,7 @@ obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
+@@ -138,6 +138,7 @@ obj-$(CONFIG_BATTERY_CHARGER_SURFACE_RT) += surface-rt-ec.o
  obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
- obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_pmi8998_charger.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_smbx.o
  obj-$(CONFIG_CHARGER_QCOM_SMB5)	+= qcom_smb5_charger.o
 +obj-$(CONFIG_CHARGER_BQ2597X_PD_OVP)	+= bq2597x_pd_ovp.o
+ obj-$(CONFIG_BATTERY_QCOM_QG)	+= qcom_qg.o
  obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
- obj-$(CONFIG_BATTERY_SM5714)	+= sm5714-fg.o
- obj-$(CONFIG_CHARGER_SM5714)	+= sm5714-charger.o
+ obj-$(CONFIG_MACSMC_POWER)	+= macsmc-power.o
 diff --git a/drivers/power/supply/bq2597x_pd_ovp.c b/drivers/power/supply/bq2597x_pd_ovp.c
 new file mode 100644
 index 0000000..c1a2e3f

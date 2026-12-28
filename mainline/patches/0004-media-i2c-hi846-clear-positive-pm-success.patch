@@ -1,25 +1,46 @@
+From 16ed65a3c83fe17f509e5ba9427e96316c6601fb Mon Sep 17 00:00:00 2001
 From: Adine Vikash <hello@adinetech.com>
-Subject: [PATCH] media: i2c: hi846: clear positive PM success in write helper
+Date: Sun, 27 Dec 2026 17:25:39 +0530
+Subject: [PATCH 1/2] media: i2c: hi846: reset ret after
+ pm_runtime_get_if_in_use()
 
-pm_runtime_get_if_in_use() returns 1 when it successfully takes a
-runtime PM reference. hi846_set_ctrl() stores that value in its error
-variable, so a successful VBLANK/exposure write leaves 1 in err.
-__v4l2_ctrl_handler_setup() treats that as an error and aborts sensor
-stream-on, which then powers the sensor back down.
+Commit 04fc06f6dc15 ("media: hi846: fix usage of
+pm_runtime_get_if_in_use()") reused 'ret' to store the return value of
+pm_runtime_get_if_in_use() in hi846_set_ctrl().
 
-Clear a positive runtime-PM success value before performing the register
-write so success is reported as zero and real errors are still returned.
+When the device is active, pm_runtime_get_if_in_use() returns 1. For
+V4L2_CID_EXPOSURE and V4L2_CID_VBLANK, hi846_write_reg_16() only writes
+to *err on failure and never clears a positive value, causing
+hi846_set_ctrl() to return 1 on success. __v4l2_ctrl_handler_setup()
+treats any non-zero return as an error and aborts streaming.
 
+Also handle negative errors other than -EAGAIN (such as -EINVAL when
+runtime PM is disabled) without falling through to pm_runtime_put(),
+and reset ret to 0 before executing the control switch.
+
+Fixes: 04fc06f6dc15 ("media: hi846: fix usage of pm_runtime_get_if_in_use()")
 Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
+ drivers/media/i2c/hi846.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index 7ca899c..6a131c6 100644
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
-@@ -1270,6 +1270,8 @@
+@@ -1354,8 +1354,10 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	}
  
- 	if (*err < 0)
- 		return;
-+	if (*err > 0)
-+		*err = 0;
+ 	ret = pm_runtime_get_if_in_use(&client->dev);
+-	if (!ret || ret == -EAGAIN)
+-		return 0;
++	if (ret <= 0)
++		return ret == -EAGAIN ? 0 : ret;
++
++	ret = 0;
  
- 	put_unaligned_be16(reg, buf);
- 	put_unaligned_be16(val, buf + 2);
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_ANALOGUE_GAIN:
+-- 
+2.50.1 (Apple Git-155)
+

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # One-command reproducible builder for Realme 8 Pro (RMX3081 / SM7125):
-#   1. Clones sm7125-mainline/linux (pinned 6.14.7 commit d7ab6144b) if missing
-#   2. Installs board DTS + ABL stubs and applies mainline/patches/0002..0017
+#   1. Clones sm7125-mainline/linux (pinned sm7125-7.4.0-next-20261113 @ b609c8409) if missing
+#   2. Installs board DTS + ABL stubs and applies mainline/patches/0002..0018
 #   3. Builds arm64 Image.gz, 15-slot DTB, and loadable kernel modules tarball
 #   4. Builds the Layer 14 Ubuntu switch_root initramfs (partlabel-safe mounts)
 #   5. Packs Android Boot Image v2 (build/mkbootimg.py) and AVB-signs it
@@ -18,7 +18,8 @@ WORK_DIR="${WORK_DIR:-/work}"
 LINUX_DIR="${LINUX_DIR:-/src/linux}"
 OUT_DIR="${OUT_DIR:-/src/out_mainline}"
 KERNEL_REPO="${KERNEL_REPO:-https://github.com/sm7125-mainline/linux.git}"
-KERNEL_COMMIT="${KERNEL_COMMIT:-d7ab6144b}"
+KERNEL_BRANCH="${KERNEL_BRANCH:-sm7125-7.4.0-next-20261113}"
+KERNEL_COMMIT="${KERNEL_COMMIT:-b609c8409}"
 BOOT_IMG_OUT="${BOOT_IMG_OUT:-${WORK_DIR}/out/rmx3081-mainline-boot.img}"
 BOOT_PART_SIZE="${BOOT_PART_SIZE:-67108864}"
 
@@ -28,7 +29,7 @@ mkdir -p "$OUT_DIR" "${WORK_DIR}/out" "${WORK_DIR}/mainline/images/modules"
 if [ ! -d "${LINUX_DIR}/.git" ]; then
     echo "==> Cloning ${KERNEL_REPO} @ ${KERNEL_COMMIT}"
     mkdir -p "$(dirname "$LINUX_DIR")"
-    git clone --depth=1 --branch linux-6.14.7 "$KERNEL_REPO" "$LINUX_DIR" || {
+    git clone --depth=1 --branch "$KERNEL_BRANCH" "$KERNEL_REPO" "$LINUX_DIR" || {
         git clone "$KERNEL_REPO" "$LINUX_DIR"
         git -C "$LINUX_DIR" checkout "$KERNEL_COMMIT"
     }
@@ -89,8 +90,8 @@ PY
 # Package loadable kernel modules tarball for the Ubuntu rootfs
 MOD_STAGE="/tmp/rmx3081-modules"
 rm -rf "$MOD_STAGE"
-mkdir -p "${MOD_STAGE}/lib/modules/${KREL}/extra"
-find "$OUT_DIR" -name '*.ko' -exec cp -f {} "${MOD_STAGE}/lib/modules/${KREL}/extra/" \;
+make O="$OUT_DIR" ARCH=arm64 INSTALL_MOD_PATH="$MOD_STAGE" INSTALL_MOD_STRIP=1 modules_install >/dev/null
+rm -f "${MOD_STAGE}/lib/modules/${KREL}/build" "${MOD_STAGE}/lib/modules/${KREL}/source"
 MOD_TAR="${WORK_DIR}/out/modules-${KREL}.tar.gz"
 tar -C "$MOD_STAGE" -czf "$MOD_TAR" lib/modules
 echo "==> Packaged modules: ${MOD_TAR}"
@@ -103,7 +104,7 @@ mkdir -p "$INITRAMFS_DIR"/{bin,sbin,etc/dropbear,proc,sys,dev,tmp,run,mnt/pstore
 
 for ko in \
     "${OUT_DIR}/drivers/soc/qcom/rmtfs_mem.ko" \
-    "${OUT_DIR}/sound/soc/codecs/snd-soc-aw88395/snd-soc-aw88395-lib.ko" \
+    "${OUT_DIR}/sound/soc/codecs/snd-soc-aw88395-lib.ko" \
     "${OUT_DIR}/sound/soc/codecs/snd-soc-aw88261.ko"; do
     [ -f "$ko" ] && cp "$ko" "${INITRAMFS_DIR}/lib/modules/"
 done

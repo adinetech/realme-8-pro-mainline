@@ -1,4 +1,4 @@
-# Realme 8 Pro (`RMX3081` / `SM7125`) — Mainline Linux `6.14.7`
+# Realme 8 Pro (`RMX3081` / `SM7125`) — Mainline Linux `7.4`
 
 [![Repo Checks](https://github.com/adinetech/realme-8-pro-mainline/actions/workflows/ci.yml/badge.svg)](https://github.com/adinetech/realme-8-pro-mainline/actions/workflows/ci.yml)
 [![License: GPL-2.0-only](https://img.shields.io/badge/License-GPL--2.0--only-blue.svg)](LICENSE)
@@ -8,7 +8,7 @@ reproducible build tooling for the **Realme 8 Pro** (`RMX3081`, Qualcomm
 Snapdragon 720G / `SM7125`), running native **Ubuntu Server `24.04 LTS`**
 (`systemd` PID 1) on internal UFS with microSD fallback.
 
-- **Kernel base:** `sm7125-mainline/linux` (`linux-6.14.7`, commit `d7ab6144b`)
+- **Kernel base:** `sm7125-mainline/linux` (`sm7125-7.4.0-next-20261113`, commit `b609c8409`, `7.4.0-rc7-next-20261217-sm7125`)
 - **Latest release:** [GitHub Releases](https://github.com/adinetech/realme-8-pro-mainline/releases) (`Layer 14j`)
 - **Docs:** [Install Guide](INSTALL.md) · [Hardware & QHEE Notes](MAINLINE.md) · [Upstreaming Guide](UPSTREAMING.md) · [Contributing](CONTRIBUTING.md)
 
@@ -22,7 +22,7 @@ Snapdragon 720G / `SM7125`), running native **Ubuntu Server `24.04 LTS`**
 | OLED display & touch | Working | Samsung `AMS643XY01` (`1080x2400`), DPU, backlight, `ft5426` touch, Layer 12e power-button wake fix |
 | GPU (Adreno 618) | Working | Freedreno (`GLES 3.2`); `a615_zap.mbn` authenticates (`a0=0`) with SHM Bridge disabled |
 | Wi-Fi (`WCN3990`) | Working | `ath10k_snoc`, auto-connect via `NetworkManager` (`2.4` / `5 GHz`), `wifi.powersave = 2`, PMF/ADDBA stall fix (`0015`) |
-| Bluetooth (`WCN399x`) | Working | `hci0` + `bluetoothd`, BLE GATT & BR/EDR PAN, `hci_qca` IBS reset fix (`0006`) |
+| Bluetooth (`WCN399x`) | Working | `hci0` + `bluetoothd`, BLE GATT & BR/EDR PAN (`hci_qca` IBS reset upstream in `7.4`, built-in `POWER_SEQUENCING_QCOM_WCN`) |
 | USB / Type-C | Working | Dual-role Type-C: native **`9 V / 3 A` (`27 W`) fixed USB-PD**, **`40–48 W` USB-PD PPS** (`3.3–21 V / 5 A` APDO), **`5 V / 3 A` (`15 W`) reverse powerbank mode** with live `otg_current_limit` (`0017`) + `rmx3081-rev-guard`/`ctl`, OTG host, RNDIS `usb0` hotplug udev rule |
 | Audio (`ADSP` / `WCD9375`) | Working | `remoteproc1` running, SoundWire `card0` (`Realme-8-Pro`), PipeWire |
 | Bottom speaker (`AW88261`) | Working | `i2c0@0x35` over `TERTIARY_MI2S_RX`, PID `0x1852` patch (`0008`) |
@@ -66,7 +66,7 @@ docker run --rm --platform linux/arm64 \
 ```
 
 Produces `out/rmx3081-mainline-boot.img` (packed with `build/mkbootimg.py` and
-AVB-signed) plus `out/modules-6.14.7-sm7125.tar.gz`.
+AVB-signed) plus `out/modules-7.4.0-rc7-next-20261217-sm7125.tar.gz`.
 
 ### 3. Build a clean Ubuntu `24.04` arm64 rootfs (with all tools pre-installed)
 
@@ -85,10 +85,10 @@ docker run --rm --privileged --platform linux/arm64 \
 
 ## Key Highlights
 
-- **QHEE / SHM Bridge fix (`mainline/patches/0007`):** Realme's ABL applies `dtbo[17]`
+- **QHEE / SHM Bridge & UBWC ABL fix (`0007`, `0018`):** Realme's ABL applies `dtbo[17]`
   and overwrites `/compatible` to `qcom,atoll-ab*`, bypassing `qcom_tzmem_blacklist[]`
-  and breaking `rmtfs_mem`, `a615_zap`, and `adsp`. Blacklisting `qcom,atoll-ab`
-  and `qcom,atoll-ab-idp` unlocks GPU ZAP, Wi-Fi, ADSP audio, and modem simultaneously.
+  and `7.4`'s `ubwc_config.c` / `qcom_pd_mapper.c` / `cpufreq-dt-platdev.c` machine matches.
+  Matching `qcom,atoll-ab` and `qcom,atoll-ab-idp` unlocks display (`msm-mdss`), GPU ZAP, Wi-Fi, ADSP audio, and modem simultaneously.
 - **Upstream-style in-kernel battery & SMB5 charger stack (`0010`–`0014`):**
   Standard DT `simple-battery` 56-pt × 5-temp OCV curve + `R_int = 95 mΩ`,
   in-kernel `qcom_qg` with `10A` ADC subtype (ready for `linux-pm`),
@@ -118,7 +118,7 @@ docker run --rm --privileged --platform linux/arm64 \
 | Path | Purpose |
 | :--- | :--- |
 | `mainline/dts/` | Canonical board DTS (`sm7125-realme-rmx3081.dts`) and ABL stubs |
-| `mainline/patches/` | Unified kernel patch series (`0002`–`0017`) — see [`mainline/patches/README.md`](mainline/patches/README.md) |
+| `mainline/patches/` | Unified `7.4` kernel patch series (`0002`–`0005`, `0007`–`0018`) — see [`mainline/patches/README.md`](mainline/patches/README.md) |
 | `mainline/configs/` | Canonical Layer 14j kernel config fragment (`rmx3081.fragment`) |
 | `mainline/build_*.sh` | Reproducible one-command `boot.img` (`build_boot.sh`) and Ubuntu `24.04` rootfs (`build_rootfs_ubuntu.sh`) builders |
 | `mainline/modules/` | Legacy Layer 13c out-of-tree battery/charger shims (superseded by `0010`–`0014`) |

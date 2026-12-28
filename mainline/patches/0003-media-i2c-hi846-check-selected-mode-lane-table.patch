@@ -1,62 +1,72 @@
+From 2be77384bbbdcf9668b52b40b425985ab52f9284 Mon Sep 17 00:00:00 2001
 From: Adine Vikash <hello@adinetech.com>
-Subject: [PATCH] media: i2c: hi846: validate the newly selected mode lane table
+Date: Sun, 27 Dec 2026 17:25:39 +0530
+Subject: [PATCH 2/2] media: i2c: hi846: check lane table of the newly selected
+ mode
 
-The initial mode is 640x480, which only has a 2-lane register table.
-Check the lane table of the mode being selected, not the previous mode,
-so 4-lane users can change the format at all.
+hi846_set_format() validates the 2-lane/4-lane register list against
+hi846->cur_mode before calling v4l2_find_nearest_size() to pick the
+requested mode.
 
+Because probe initializes cur_mode to supported_modes[0] (640x480),
+which only has a 2-lane register list, 4-lane users always fail with
+-EINVAL and can never switch to a 4-lane mode.
+
+Look up the target mode into a local variable first and validate its
+lane register list before updating hi846->fmt and hi846->cur_mode.
+
+Fixes: e8c0882685f9 ("media: i2c: add driver for the SK Hynix Hi-846 8M pixel camera")
 Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
+ drivers/media/i2c/hi846.c | 15 ++++++++-------
+ 1 file changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index 6a131c6..8a17ca9 100644
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
-@@ -1707,35 +1707,37 @@
- 	if (format->which == V4L2_SUBDEV_FORMAT_TRY) {
- 		*v4l2_subdev_state_get_format(sd_state, format->pad) = *mf;
+@@ -1698,6 +1698,7 @@ static int hi846_set_format(struct v4l2_subdev *sd,
+ 	struct v4l2_mbus_framefmt *mf = &format->format;
+ 	struct i2c_client *client = v4l2_get_subdevdata(sd);
+ 	const struct hi846_datafmt *fmt = hi846_find_datafmt(mf->code);
++	const struct hi846_mode *mode;
+ 	u32 tgt_fps;
+ 	s32 vblank_def, h_blank;
+ 
+@@ -1712,14 +1713,18 @@ static int hi846_set_format(struct v4l2_subdev *sd,
  		return 0;
-+	}
-+
-+	mutex_lock(&hi846->mutex);
-+
-+	if (hi846->streaming) {
-+		mutex_unlock(&hi846->mutex);
-+		return -EBUSY;
  	}
  
-+	hi846->fmt = fmt;
++	mode = v4l2_find_nearest_size(supported_modes,
++				      ARRAY_SIZE(supported_modes),
++				      width, height, mf->width, mf->height);
 +
-+	hi846->cur_mode =
-+		v4l2_find_nearest_size(supported_modes,
-+				       ARRAY_SIZE(supported_modes),
-+				       width, height, mf->width, mf->height);
  	if (hi846->nr_lanes == 2) {
- 		if (!hi846->cur_mode->reg_list_2lane.num_of_regs) {
+-		if (!hi846->cur_mode->reg_list_2lane.num_of_regs) {
++		if (!mode->reg_list_2lane.num_of_regs) {
  			dev_err(&client->dev,
  				"this mode is not supported for 2 lanes\n");
-+			mutex_unlock(&hi846->mutex);
  			return -EINVAL;
  		}
  	} else {
- 		if (!hi846->cur_mode->reg_list_4lane.num_of_regs) {
+-		if (!hi846->cur_mode->reg_list_4lane.num_of_regs) {
++		if (!mode->reg_list_4lane.num_of_regs) {
  			dev_err(&client->dev,
  				"this mode is not supported for 4 lanes\n");
-+			mutex_unlock(&hi846->mutex);
  			return -EINVAL;
- 		}
--	}
--
--	mutex_lock(&hi846->mutex);
--
--	if (hi846->streaming) {
--		mutex_unlock(&hi846->mutex);
--		return -EBUSY;
+@@ -1734,11 +1739,7 @@ static int hi846_set_format(struct v4l2_subdev *sd,
  	}
  
--	hi846->fmt = fmt;
+ 	hi846->fmt = fmt;
 -
 -	hi846->cur_mode =
 -		v4l2_find_nearest_size(supported_modes,
 -				       ARRAY_SIZE(supported_modes),
 -				       width, height, mf->width, mf->height);
++	hi846->cur_mode = mode;
  	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
  		hi846->cur_mode->width, hi846->cur_mode->height);
  
+-- 
+2.50.1 (Apple Git-155)
+
