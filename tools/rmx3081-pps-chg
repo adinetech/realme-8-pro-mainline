@@ -357,6 +357,14 @@ def main():
             qg_ocv = rd_int(QG_DIR + "/voltage_ocv") // 1000
             qg_i = rd_int(QG_DIR + "/current_now") // 1000
             soc = rd_int(QG_DIR + "/capacity")
+            end_thresh = rd_int(QG_DIR + "/charge_control_end_threshold", 100)
+            if end_thresh < 20 or end_thresh > 100:
+                end_thresh = 100
+            start_thresh = rd_int(QG_DIR + "/charge_control_start_threshold", max(end_thresh - 5, 15))
+            if start_thresh < 10 or start_thresh >= end_thresh:
+                start_thresh = max(end_thresh - 5, 10)
+            eff_soc_exit = min(int(cfg["soc_exit"]), end_thresh)
+            eff_soc_resume = min(int(cfg["soc_resume"]), start_thresh, max(eff_soc_exit - 2, 10))
             tbat_c = round(rd_int(QG_DIR + "/temp") / 10.0, 1)
             tpmic_c = round(rd_int(pmic_tz) / 1000.0, 1) if pmic_tz else -1.0
             has_pps, apdo_max_mv, apdo_max_ma = detect_pps_apdo()
@@ -407,14 +415,14 @@ def main():
                 continue
 
             # Check resume latches
-            if cv_done_latched and soc <= int(cfg["soc_resume"]):
+            if cv_done_latched and soc <= eff_soc_resume:
                 cv_done_latched = False
             if thermal_hold and tbat_c <= float(cfg["tbat_resume_c"]) and tpmic_c <= float(cfg["tpmic_exit_c"]) - 5.0:
                 thermal_hold = False
 
             # If not active yet, check whether we should engage 2:1 PPS CP
             if not pps_engaged:
-                if has_pps and not pps_unsupported_latched and not cv_done_latched and not thermal_hold and soc < int(cfg["soc_exit"]) and tbat_c < float(cfg["tbat_exit_c"]):
+                if has_pps and not pps_unsupported_latched and not cv_done_latched and not thermal_hold and soc < eff_soc_exit and tbat_c < float(cfg["tbat_exit_c"]):
                     try:
                         # Inhibit PM6150 briefly to read resting VBAT
                         wr_sys(PM_DIR + "/charge_behaviour", "inhibit-charge")
@@ -448,7 +456,7 @@ def main():
                         pps_unsupported_latched = True
                         stop_cp(f"engage_err:{e}", "idle")
                 else:
-                    if cv_done_latched or soc >= int(cfg["soc_exit"]):
+                    if cv_done_latched or soc >= eff_soc_exit:
                         mode = "cv_handoff"
                     elif thermal_hold or tbat_c >= float(cfg["tbat_exit_c"]):
                         mode = "thermal_hold"
@@ -498,9 +506,9 @@ def main():
                 stop_cp(f"thermal Tbat={tbat_c}C TDIE={tdie_c}C Tpmic={tpmic_c}C", "thermal_hold")
                 continue
 
-            if soc >= int(cfg["soc_exit"]):
+            if soc >= eff_soc_exit:
                 cv_done_latched = True
-                stop_cp(f"soc_exit={soc}%", "cv_handoff")
+                stop_cp(f"soc_exit={soc}% (limit={eff_soc_exit}%)", "cv_handoff")
                 continue
 
             # 2. Compute thermal-budgeted PPS current target (bounded by partner APDO)
