@@ -1,0 +1,1019 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Ultra-minimal 5-page touch + volume-key OLED display (Inter / pure black / pixel shift).
+
+Controls:
+  Tap LEFT half        -> previous page (except interactive control rows on page 4)
+  Tap RIGHT half       -> next page
+  Vol Up double-click  -> next page (also wakes screen)
+  Vol Down double-click-> previous page (also wakes screen)
+  Pages: 0=phone, 1=clock, 2=battery, 3=system, 4=controls
+"""
+import glob, json, math, os, re, shutil, struct, subprocess, threading, time
+from datetime import datetime
+from PIL import Image, ImageDraw, ImageFont
+
+
+def pick_font(candidates):
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+
+
+F_LIGHT = pick_font([
+    "/usr/share/fonts/opentype/inter/InterDisplay-Light.otf",
+    "/usr/share/fonts/opentype/inter/Inter-Light.otf",
+    "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+])
+F_REG = pick_font([
+    "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+])
+F_MED = pick_font([
+    "/usr/share/fonts/opentype/inter/Inter-Medium.otf",
+    "/usr/share/fonts/opentype/inter/InterDisplay-Medium.otf",
+    "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
+])
+F_SEMI = pick_font([
+    "/usr/share/fonts/opentype/inter/InterDisplay-SemiBold.otf",
+    "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+])
+
+NUM_PAGES = 5
+PAGE_CONTROLS = 4
+
+BL_POWER = "/sys/class/backlight/ae94000.dsi.0/bl_power"
+BL_BRIGHT = "/sys/class/backlight/ae94000.dsi.0/brightness"
+CONF_PATH = "/var/lib/rmx3081/oled.conf"
+CAL_CSV = "/var/lib/rmx3081/batt_cal.csv"
+def get_batt_psy():
+    if os.path.isdir("/sys/class/power_supply/rmx3081_battery"):
+        return "/sys/class/power_supply/rmx3081_battery"
+    return "/sys/class/power_supply/qcom_qg"
+
+def get_term_cap_path():
+    if os.path.exists("/sys/class/power_supply/qcom_qg/charge_control_end_threshold"):
+        return "/sys/class/power_supply/qcom_qg/charge_control_end_threshold"
+    if os.path.exists("/sys/class/power_supply/pm6150-charger/charge_control_end_threshold"):
+        return "/sys/class/power_supply/pm6150-charger/charge_control_end_threshold"
+    return "/sys/module/pm6150_chgr_minimal/parameters/term_capacity"
+TYPEC_PORT_TYPE = "/sys/class/typec/port0/port_type"
+TYPEC_POWER_ROLE = "/sys/class/typec/port0/power_role"
+TYPEC_DATA_ROLE = "/sys/class/typec/port0/data_role"
+
+BRIGHT_MAP = {"dim": 150, "med": 450, "high": 800}
+DEFAULT_CONF = {
+    "timeout_s": 60,
+    "boot_on": False,
+    "brightness": "high",
+    "night_dim": True,
+    "term_capacity": 100,
+    "usb_mode": "auto",
+}
+
+
+EV_SYN = 0x00
+EV_KEY = 0x01
+EV_ABS = 0x03
+BTN_TOUCH = 330
+KEY_VOLUMEDOWN = 114
+KEY_VOLUMEUP = 115
+ABS_X = 0
+ABS_Y = 1
+ABS_MT_POSITION_X = 53
+ABS_MT_POSITION_Y = 54
+ABS_MT_TRACKING_ID = 57
+FMT = "llHHI"
+SIZE = struct.calcsize(FMT)
+
+DOUBLE_CLICK_S = 0.45
+
+# Palette (unchanged from original ultra-minimal OLED UI)
+W = (242, 244, 248)
+M = (128, 134, 146)
+M2 = (82, 86, 96)
+GREEN = (98, 224, 152)
+RED = (245, 108, 108)
+AMBER = (248, 200, 108)
+BLUE = (130, 188, 255)
+
+page = 0
+power_menu = False
+page_lock = threading.Lock()
+conf_lock = threading.Lock()
+redraw_event = threading.Event()
+last_activity = time.monotonic()
+last_bl_state = None
+hitboxes = []  # populated when rendering controls page: (x0, y0, x1, y1, action_fn)
+menu_boxes = []  # populated when rendering power menu popup
+hit_lock = threading.Lock()
+toast_msg = ""
+toast_until = 0.0
+
+# Top-right power button hit region (safe away from damaged bottom screen)
+PWR_BTN_BOX = (890, 75, 1060, 230)
+
+
+def rd(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def wr(path, val):
+    try:
+        with open(path, "w") as f:
+            f.write(f"{val}\n")
+        return True
+    except OSError as e:
+        print(f"write {path} err: {e}", flush=True)
+        return False
+
+
+def load_conf():
+    cfg = dict(DEFAULT_CONF)
+    try:
+        with open(CONF_PATH) as f:
+            data = json.load(f)
+            if isinstance(data, dict):
+                cfg.update(data)
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
+def save_conf(cfg):
+    try:
+        os.makedirs(os.path.dirname(CONF_PATH), exist_ok=True)
+        tmp = CONF_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(cfg, f, indent=2)
+        os.replace(tmp, CONF_PATH)
+    except OSError as e:
+        print(f"save_conf err: {e}", flush=True)
+
+
+def update_conf(key, value):
+    with conf_lock:
+        cfg = load_conf()
+        cfg[key] = value
+        save_conf(cfg)
+    if key in ("brightness", "night_dim") and is_screen_on():
+        apply_brightness()
+    touch_activity()
+    set_toast(f"{key} → {value}")
+
+
+def target_brightness():
+    cfg = load_conf()
+    if cfg.get("night_dim", True):
+        hr = datetime.now().astimezone().hour
+        if hr >= 23 or hr < 7:
+            return BRIGHT_MAP["dim"]
+    return BRIGHT_MAP.get(cfg.get("brightness", "high"), 800)
+
+
+def is_screen_on():
+    return rd(BL_POWER, "0") == "0"
+
+
+def apply_brightness():
+    b = target_brightness()
+    wr(BL_BRIGHT, str(b))
+
+
+FB_BLANK = "/sys/class/graphics/fb0/blank"
+
+
+def set_screen(on: bool):
+    global last_activity
+    if on:
+        wr(FB_BLANK, "0")
+        wr(BL_POWER, "0")
+        apply_brightness()
+        last_activity = time.monotonic()
+    else:
+        wr(BL_BRIGHT, "0")
+        wr(BL_POWER, "4")
+        wr(FB_BLANK, "1")
+    redraw_event.set()
+
+
+def touch_activity():
+    global last_activity
+    last_activity = time.monotonic()
+
+
+def set_toast(msg):
+    global toast_msg, toast_until
+    toast_msg = msg
+    toast_until = time.monotonic() + 1.5
+    redraw_event.set()
+
+
+def get_fb_info():
+    vs = rd("/sys/class/graphics/fb0/virtual_size", "1080,2400").split(",")
+    w, h = int(vs[0]), int(vs[1])
+    bpp = int(rd("/sys/class/graphics/fb0/bits_per_pixel", "32"))
+    stride = int(rd("/sys/class/graphics/fb0/stride", str(w * (bpp // 8))))
+    return w, h, bpp, stride
+
+
+def find_input_devs(match_fn):
+    out = []
+    for np in sorted(glob.glob("/sys/class/input/event*/device/name")):
+        try:
+            with open(np) as f:
+                n = f.read().strip().lower()
+                if match_fn(n):
+                    out.append((f"/dev/input/{np.split('/')[4]}", n))
+        except OSError:
+            pass
+    return out
+
+
+def step_page(delta, wake=False):
+    global page
+    if wake and not is_screen_on():
+        set_screen(True)
+    touch_activity()
+    with page_lock:
+        page = (page + delta) % NUM_PAGES
+        print(f"page -> {page}", flush=True)
+    redraw_event.set()
+
+
+def vol_key_thread(dev, name):
+    print(f"vol listener on {dev} ({name})", flush=True)
+    last_press = {KEY_VOLUMEUP: 0.0, KEY_VOLUMEDOWN: 0.0}
+    try:
+        with open(dev, "rb") as f:
+            while True:
+                data = f.read(SIZE)
+                if len(data) < SIZE:
+                    continue
+                _, _, typ, code, val = struct.unpack(FMT, data)
+                if typ == EV_KEY and val == 1 and code in (KEY_VOLUMEUP, KEY_VOLUMEDOWN):
+                    now = time.monotonic()
+                    dt = now - last_press[code]
+                    if 0.05 <= dt <= DOUBLE_CLICK_S:
+                        last_press[code] = 0.0
+                        delta = 1 if code == KEY_VOLUMEUP else -1
+                        print(f"vol double-click code={code} delta={delta:+d}", flush=True)
+                        step_page(delta, wake=True)
+                    else:
+                        last_press[code] = now
+    except Exception as e:
+        print(f"vol error ({dev}): {e}", flush=True)
+
+
+def touch_thread(screen_w, screen_h):
+    global power_menu
+    devs = find_input_devs(lambda n: "ft5" in n or "touch" in n)
+    dev = devs[0][0] if devs else "/dev/input/event3"
+    print(f"touch listening on {dev}", flush=True)
+    last_x = screen_w // 2
+    last_y = screen_h // 2
+    pending_tap = False
+    last_tap = 0.0
+    try:
+        with open(dev, "rb") as f:
+            while True:
+                data = f.read(SIZE)
+                if len(data) < SIZE:
+                    continue
+                _, _, typ, code, val = struct.unpack(FMT, data)
+                if typ == EV_ABS and code in (ABS_X, ABS_MT_POSITION_X):
+                    last_x = val
+                elif typ == EV_ABS and code in (ABS_Y, ABS_MT_POSITION_Y):
+                    last_y = val
+                elif typ == EV_ABS and code == ABS_MT_TRACKING_ID:
+                    if val < 0x80000000:
+                        pending_tap = True
+                elif typ == EV_KEY and code == BTN_TOUCH and val == 1:
+                    pending_tap = True
+                elif typ == EV_SYN and code == 0 and pending_tap:
+                    pending_tap = False
+                    if not is_screen_on():
+                        continue
+                    now = time.monotonic()
+                    if now - last_tap < 0.25:
+                        continue
+                    last_tap = now
+                    touch_activity()
+
+                    # Power popup open: check popup buttons first, tap outside closes
+                    if power_menu:
+                        with hit_lock:
+                            mboxes = list(menu_boxes)
+                        for x0, y0, x1, y1, fn in mboxes:
+                            if x0 <= last_x <= x1 and y0 <= last_y <= y1:
+                                try:
+                                    fn()
+                                except Exception as e:
+                                    print(f"menu err: {e}", flush=True)
+                                redraw_event.set()
+                                break
+                        else:
+                            power_menu = False
+                            redraw_event.set()
+                        continue
+
+                    # Top-right minimal power icon opens popup on every page
+                    bx0, by0, bx1, by1 = PWR_BTN_BOX
+                    if bx0 <= last_x <= bx1 and by0 <= last_y <= by1:
+                        power_menu = True
+                        redraw_event.set()
+                        continue
+
+                    with page_lock:
+                        cur = page
+                    if cur == PAGE_CONTROLS:
+                        matched = False
+                        with hit_lock:
+                            boxes = list(hitboxes)
+                        for x0, y0, x1, y1, fn in boxes:
+                            if x0 <= last_x <= x1 and y0 <= last_y <= y1:
+                                try:
+                                    fn()
+                                except Exception as e:
+                                    print(f"control err: {e}", flush=True)
+                                matched = True
+                                redraw_event.set()
+                                break
+                        if matched:
+                            continue
+
+                    step_page(-1 if last_x < screen_w // 2 else 1)
+    except Exception as e:
+        print(f"touch error: {e}", flush=True)
+
+
+def get_ip(iface="wlan0"):
+    try:
+        out = subprocess.check_output(
+            ["ip", "-4", "-br", "addr", "show", iface],
+            text=True, timeout=2, stderr=subprocess.DEVNULL,
+        )
+        parts = out.split()
+        return parts[2].split("/")[0] if len(parts) >= 3 else "offline"
+    except Exception:
+        return "offline"
+
+
+def get_wifi():
+    sig, rate, band = "—", "—", ""
+    try:
+        out = subprocess.check_output(["iw", "dev", "wlan0", "link"], text=True, timeout=2)
+        m = re.search(r"signal:\s*(-?\d+)", out)
+        if m:
+            sig = f"{m.group(1)} dBm"
+        m = re.search(r"rx bitrate:\s*([\d.]+)", out)
+        if m:
+            rate = f"{float(m.group(1)):.0f} Mbps"
+        m = re.search(r"freq:\s*([\d.]+)", out)
+        if m:
+            band = "5 GHz" if float(m.group(1)) >= 4900 else "2.4 GHz"
+    except Exception:
+        pass
+    return sig, rate, band
+
+
+def get_mem():
+    info = {}
+    for line in rd("/proc/meminfo").splitlines():
+        k, v = line.split(":")
+        info[k] = int(v.strip().split()[0])
+    total = info.get("MemTotal", 1) / 1048576
+    avail = info.get("MemAvailable", 0) / 1048576
+    used = total - avail
+    return f"{used:.1f} GB", f"of {total:.1f} GB", int(used * 100 / total)
+
+
+def get_disk():
+    try:
+        t, u, f = shutil.disk_usage("/")
+        return f"{f / (1024**3):.0f} GB free"
+    except Exception:
+        return "?"
+
+
+def get_uptime():
+    try:
+        s = int(float(rd("/proc/uptime", "0").split()[0]))
+        d, s = divmod(s, 86400)
+        h, s = divmod(s, 3600)
+        m = s // 60
+        if d:
+            return f"{d}d {h}h"
+        if h:
+            return f"{h}h {m}m"
+        return f"{m}m"
+    except Exception:
+        return "?"
+
+
+def get_docker():
+    try:
+        out = subprocess.check_output(["docker", "ps", "-q"], text=True, timeout=2)
+        return str(len([l for l in out.splitlines() if l.strip()]))
+    except Exception:
+        return "0"
+
+
+def get_docker_names():
+    try:
+        out = subprocess.check_output(["docker", "ps", "--format", "{{.Names}}"], text=True, timeout=2)
+        return [l.strip() for l in out.splitlines() if l.strip()]
+    except Exception:
+        return []
+
+
+def get_battery():
+    psy = get_batt_psy()
+    cap = rd(f"{psy}/capacity", "?")
+    st = rd(f"{psy}/status", "?")
+    cap_lim = rd(get_term_cap_path(), "?")
+    t_raw = rd(f"{psy}/temp", "0")
+    v_raw = rd(f"{psy}/voltage_now", "0")
+    i_raw = rd(f"{psy}/current_now", "0")
+    temp_c = f"{int(t_raw) / 10:.1f}°" if t_raw.isdigit() else "?"
+    try:
+        v = int(v_raw) / 1_000_000.0
+        ma = int(i_raw) / 1000.0
+        watts = v * (ma / 1000.0)
+        return cap, st, cap_lim, temp_c, f"{v:.2f} V", f"{ma:+.0f} mA", f"{watts:+.2f} W", watts > 0.02
+    except ValueError:
+        return cap, st, cap_lim, temp_c, "?", "?", "?", False
+
+
+def get_battery_detail():
+    psy = get_batt_psy()
+    vn = int(rd(f"{psy}/voltage_now", "0") or 0) / 1e6
+    va = int(rd(f"{psy}/voltage_avg", "0") or 0) / 1e6
+    inow = int(rd(f"{psy}/current_now", "0") or 0) / 1e3
+    iavg = int(rd(f"{psy}/current_avg", "0") or 0) / 1e3
+    cn = int(rd(f"{psy}/charge_now", "0") or 0) / 1e3
+    cf = int(rd(f"{psy}/charge_full", "0") or 0) / 1e3
+    if psy.endswith("qcom_qg"):
+        rint = "95"
+        ver = "in-kernel"
+    else:
+        rint = rd("/sys/module/rmx3081_battery_status/parameters/batt_r_int_mohm", "95")
+        ver = rd("/sys/module/rmx3081_battery_status/version", "?")
+    qg = rd("/sys/class/power_supply/qcom_qg/capacity", "?")
+    cal_rows, cal_mah = 0, "—"
+    try:
+        with open(CAL_CSV) as f:
+            lines = f.read().splitlines()
+            if len(lines) > 1:
+                cal_rows = len(lines) - 1
+                cal_mah = f"{float(lines[-1].split(',')[-1]):+.1f} mAh"
+    except Exception:
+        pass
+    return vn, va, inow, iavg, cn, cf, rint, ver, qg, cal_rows, cal_mah
+
+
+def get_cpu_temp():
+    best = 0.0
+    for tp in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+        try:
+            v = int(rd(tp, "0")) / 1000.0
+            if 10.0 < v < 110.0 and v > best:
+                best = v
+        except ValueError:
+            pass
+    return f"{best:.1f}°" if best > 0 else "—"
+
+
+def get_cpu_freq():
+    freqs = []
+    for p in sorted(glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq")):
+        v = rd(p)
+        if v.isdigit():
+            freqs.append(int(v) / 1000.0)
+    if not freqs:
+        return "—"
+    return f"{max(freqs):.0f} MHz"
+
+
+def parse_active_bracket(s):
+    m = re.search(r"\[([^\]]+)\]", s)
+    return m.group(1) if m else (s or "—")
+
+
+def pixel_shift():
+    t = time.time() / 120.0
+    return int(round(5 * math.sin(t))), int(round(5 * math.cos(t * 0.7)))
+
+
+def hairline(d, x0, x1, y):
+    d.rectangle([x0, y, x1, y + 2], fill=(32, 34, 40))
+
+
+def thin_bar(d, x, y, bw, pct, fill):
+    d.rounded_rectangle([x, y, x + bw, y + 10], radius=5, fill=(26, 28, 34))
+    fw = max(10, int(bw * max(0, min(100, pct)) / 100))
+    d.rounded_rectangle([x, y, x + fw, y + 10], radius=5, fill=fill)
+
+
+def draw_pwr_icon(d, w, sx, sy):
+    cx = w - 108 + sx
+    cy = 152 + sy
+    r = 24
+    # Minimal subtle ring + top stem power glyph (matches Inter OLED style)
+    col = (150, 156, 168)
+    d.arc([cx - r, cy - r, cx + r, cy + r], start=305, end=235, fill=col, width=4)
+    d.line([cx, cy - r - 5, cx, cy - 3], fill=col, width=4)
+
+
+def run_power_action(action):
+    global power_menu
+    power_menu = False
+    try:
+        subprocess.call(["/usr/local/bin/rmx3081-batt-save"], timeout=3)
+    except Exception:
+        pass
+    if action == "reboot":
+        subprocess.Popen(["systemctl", "reboot"])
+    elif action == "fastboot":
+        subprocess.Popen(["systemctl", "reboot", "bootloader"])
+    elif action == "poweroff":
+        subprocess.Popen(["systemctl", "poweroff"])
+
+
+def draw_power_menu(img, w, h, sx, sy):
+    global menu_boxes
+    overlay = img.copy()
+    # Darken background heavily for pure-OLED minimal modal
+    img_out = Image.blend(Image.new("RGB", (w, h), (0, 0, 0)), overlay, 0.18)
+    d = ImageDraw.Draw(img_out)
+
+    fhdr = ImageFont.truetype(F_SEMI, 64)
+    fbtn = ImageFont.truetype(F_MED, 48)
+    flbl = ImageFont.truetype(F_REG, 30)
+
+    px0, py0, px1, py1 = 96 + sx, 290 + sy, w - 96 + sx, 1130 + sy
+    d.rounded_rectangle([px0, py0, px1, py1], radius=32, fill=(14, 16, 20), outline=(44, 48, 58), width=2)
+    d.text((px0 + 56, py0 + 48), "power", font=fhdr, fill=W)
+    d.text((px0 + 56, py0 + 130), "saves battery state first", font=flbl, fill=M2)
+
+    actions = [
+        ("restart",   W,     (28, 32, 40),  lambda: run_power_action("reboot")),
+        ("fastboot",  BLUE,  (22, 30, 44),  lambda: run_power_action("fastboot")),
+        ("power off", RED,   (44, 20, 22),  lambda: run_power_action("poweroff")),
+        ("cancel",    M,     (20, 22, 28),  lambda: _close_power_menu()),
+    ]
+    new_boxes = []
+    y = py0 + 210
+    bh = 128
+    gap = 24
+    for label, fg, bg, fn in actions:
+        bx0, by0, bx1, by1 = px0 + 48, y, px1 - 48, y + bh
+        d.rounded_rectangle([bx0, by0, bx1, by1], radius=22, fill=bg)
+        bb = d.textbbox((0, 0), label, font=fbtn)
+        tx = bx0 + ((bx1 - bx0) - (bb[2] - bb[0])) // 2
+        ty = by0 + (bh - (bb[3] - bb[1])) // 2 - 4
+        d.text((tx, ty), label, font=fbtn, fill=fg)
+        new_boxes.append((bx0 - sx, by0 - sy, bx1 - sx, by1 - sy, fn))
+        y += bh + gap
+
+    with hit_lock:
+        menu_boxes = new_boxes
+    return img_out
+
+
+def _close_power_menu():
+    global power_menu
+    power_menu = False
+
+
+def draw_dots(d, w, h, cur, sx, sy):
+    y = h - 110 + sy
+    gap = 40
+    total_w = (NUM_PAGES - 1) * gap
+    x0 = (w - total_w) // 2 + sx
+    for i in range(NUM_PAGES):
+        if i == cur:
+            d.rounded_rectangle([x0 + i * gap - 16, y - 5, x0 + i * gap + 16, y + 5], radius=5, fill=(230, 232, 238))
+        else:
+            d.ellipse([x0 + i * gap - 5, y - 5, x0 + i * gap + 5, y + 5], fill=(55, 58, 66))
+
+
+def render_phone(w, h, sx, sy):
+    img = Image.new("RGB", (w, h), (0, 0, 0))
+    d = ImageDraw.Draw(img)
+    ft = ImageFont.truetype(F_LIGHT, 152)
+    fbig = ImageFont.truetype(F_SEMI, 118)
+    fval = ImageFont.truetype(F_MED, 62)
+    fsub = ImageFont.truetype(F_REG, 40)
+    flbl = ImageFont.truetype(F_REG, 32)
+    pad = 88
+
+    now = datetime.now().astimezone()
+    t_str = now.strftime("%I:%M").lstrip("0")
+    ap = now.strftime("%p").lower()
+    d_str = now.strftime("%a, %d %b")
+
+    d.text((pad + sx, 110 + sy), t_str, font=ft, fill=W)
+    tb = d.textbbox((pad + sx, 110 + sy), t_str, font=ft)
+    d.text((tb[2] + 18, 198 + sy), ap, font=fval, fill=M)
+    d.text((pad + sx, 292 + sy), d_str, font=fsub, fill=M)
+
+    hairline(d, pad + sx, w - pad + sx, 405 + sy)
+
+    # Battery
+    cap, st, cap_lim, temp_c, v_str, ma_str, w_str, is_chg = get_battery()
+    cap_i = int(cap) if cap.isdigit() else 0
+    bc = GREEN if is_chg else (RED if cap_i < 15 else AMBER)
+    d.text((pad + sx, 465 + sy), "battery", font=flbl, fill=M)
+    d.text((pad + sx, 515 + sy), f"{cap}%", font=fbig, fill=RED if (cap_i < 15 and not is_chg) else W)
+    d.text((w - pad - 340 + sx, 535 + sy), f"{w_str}", font=fval, fill=bc)
+    d.text((w - pad - 340 + sx, 610 + sy), f"{v_str} · {temp_c}", font=flbl, fill=M)
+    thin_bar(d, pad + sx, 680 + sy, w - 2 * pad, cap_i, bc)
+    d.text((pad + sx, 712 + sy), f"{st.lower()} · cap {cap_lim}% · {ma_str}", font=flbl, fill=M2)
+    d.text((pad + sx, 758 + sy), "+W charging   −W discharging", font=flbl, fill=M2)
+
+    hairline(d, pad + sx, w - pad + sx, 855 + sy)
+
+    # Network
+    ip = get_ip()
+    sig, rate, band = get_wifi()
+    d.text((pad + sx, 915 + sy), f"wi-fi · {band.lower()}", font=flbl, fill=M)
+    d.text((pad + sx, 968 + sy), ip, font=fval, fill=BLUE)
+    d.text((pad + sx, 1068 + sy), "signal", font=flbl, fill=M2)
+    d.text((pad + sx, 1112 + sy), sig, font=fval, fill=W)
+    d.text((560 + sx, 1068 + sy), "link", font=flbl, fill=M2)
+    d.text((560 + sx, 1112 + sy), rate, font=fval, fill=W)
+
+    hairline(d, pad + sx, w - pad + sx, 1250 + sy)
+
+    # System
+    mem_u, mem_of, mem_i = get_mem()
+    d.text((pad + sx, 1310 + sy), "memory", font=flbl, fill=M)
+    d.text((pad + sx, 1362 + sy), mem_u, font=fval, fill=W)
+    d.text((pad + 300 + sx, 1384 + sy), mem_of, font=fsub, fill=M2)
+    thin_bar(d, pad + sx, 1460 + sy, w - 2 * pad, mem_i, BLUE)
+
+    d.text((pad + sx, 1545 + sy), "load", font=flbl, fill=M2)
+    d.text((pad + sx, 1590 + sy), rd("/proc/loadavg", "0.00").split()[0], font=fval, fill=W)
+    d.text((400 + sx, 1545 + sy), "docker", font=flbl, fill=M2)
+    d.text((400 + sx, 1590 + sy), get_docker(), font=fval, fill=W)
+    d.text((680 + sx, 1545 + sy), "uptime", font=flbl, fill=M2)
+    d.text((680 + sx, 1590 + sy), get_uptime(), font=fval, fill=W)
+
+    d.text((pad + sx, 1745 + sy), f"storage · {get_disk()}", font=fsub, fill=M2)
+    d.text((pad + sx, 1805 + sy), "ubuntu 24.04.5 · 6.14.7", font=flbl, fill=M2)
+
+    draw_dots(d, w, h, 0, sx, sy)
+    return img
+
+
+def render_clock(w, h, sx, sy):
+    img = Image.new("RGB", (w, h), (0, 0, 0))
+    d = ImageDraw.Draw(img)
+    ft = ImageFont.truetype(F_LIGHT, 260)
+    fsub = ImageFont.truetype(F_REG, 54)
+    flbl = ImageFont.truetype(F_REG, 36)
+
+    now = datetime.now().astimezone()
+    t_str = now.strftime("%I:%M").lstrip("0")
+    ap = now.strftime("%p").lower()
+    d_str = now.strftime("%A, %d %B")
+    cap, _, _, _, _, _, w_str, _ = get_battery()
+
+    tb = d.textbbox((0, 0), t_str, font=ft)
+    d.text(((w - (tb[2] - tb[0])) // 2 + sx, 810 + sy), t_str, font=ft, fill=(175, 182, 198))
+    ab = d.textbbox((0, 0), ap, font=fsub)
+    d.text(((w - (ab[2] - ab[0])) // 2 + sx, 1120 + sy), ap, font=fsub, fill=(85, 92, 106))
+    db = d.textbbox((0, 0), d_str, font=fsub)
+    d.text(((w - (db[2] - db[0])) // 2 + sx, 1215 + sy), d_str, font=fsub, fill=(92, 100, 116))
+    bt = f"{cap}% · {w_str}"
+    bb = d.textbbox((0, 0), bt, font=flbl)
+    d.text(((w - (bb[2] - bb[0])) // 2 + sx, 1345 + sy), bt, font=flbl, fill=(85, 128, 104))
+
+    draw_dots(d, w, h, 1, sx, sy)
+    return img
+
+
+def render_battery(w, h, sx, sy):
+    img = Image.new("RGB", (w, h), (0, 0, 0))
+    d = ImageDraw.Draw(img)
+    fhdr = ImageFont.truetype(F_SEMI, 74)
+    fbig = ImageFont.truetype(F_SEMI, 126)
+    fval = ImageFont.truetype(F_MED, 60)
+    fsub = ImageFont.truetype(F_REG, 40)
+    flbl = ImageFont.truetype(F_REG, 32)
+    pad = 88
+
+    cap, st, cap_lim, temp_c, _, _, w_str, is_chg = get_battery()
+    vn, va, inow, iavg, cn, cf, rint, ver, qg, cal_rows, cal_mah = get_battery_detail()
+    cap_i = int(cap) if cap.isdigit() else 0
+    bc = GREEN if is_chg else (RED if cap_i < 15 else AMBER)
+
+    d.text((pad + sx, 115 + sy), "battery", font=fhdr, fill=W)
+    d.text((w - pad - 290 + sx, 134 + sy), f"fg v{ver}", font=fsub, fill=M)
+
+    hairline(d, pad + sx, w - pad + sx, 245 + sy)
+
+    d.text((pad + sx, 310 + sy), f"{cap}%", font=fbig, fill=W)
+    d.text((w - pad - 340 + sx, 330 + sy), w_str, font=fval, fill=bc)
+    d.text((w - pad - 340 + sx, 408 + sy), st.lower(), font=flbl, fill=M)
+    thin_bar(d, pad + sx, 495 + sy, w - 2 * pad, cap_i, bc)
+
+    d.text((pad + sx, 575 + sy), "voltage now", font=flbl, fill=M2)
+    d.text((pad + sx, 620 + sy), f"{vn:.3f} V", font=fval, fill=W)
+    d.text((560 + sx, 575 + sy), "avg", font=flbl, fill=M2)
+    d.text((560 + sx, 620 + sy), f"{va:.3f} V", font=fval, fill=M)
+
+    d.text((pad + sx, 745 + sy), "current now", font=flbl, fill=M2)
+    d.text((pad + sx, 790 + sy), f"{inow:+.0f} mA", font=fval, fill=bc)
+    d.text((560 + sx, 745 + sy), "avg", font=flbl, fill=M2)
+    d.text((560 + sx, 790 + sy), f"{iavg:+.0f} mA", font=fval, fill=M)
+
+    hairline(d, pad + sx, w - pad + sx, 935 + sy)
+
+    d.text((pad + sx, 1005 + sy), "charge", font=flbl, fill=M2)
+    d.text((pad + sx, 1050 + sy), f"{cn:.0f}", font=fval, fill=W)
+    d.text((pad + 260 + sx, 1072 + sy), f"/ {cf:.0f} mAh", font=fsub, fill=M2)
+
+    d.text((pad + sx, 1180 + sy), "temp", font=flbl, fill=M2)
+    d.text((pad + sx, 1225 + sy), temp_c, font=fval, fill=W)
+    d.text((400 + sx, 1180 + sy), "r_int", font=flbl, fill=M2)
+    d.text((400 + sx, 1225 + sy), f"{rint} mΩ", font=fval, fill=W)
+    d.text((700 + sx, 1180 + sy), "cap lim", font=flbl, fill=M2)
+    d.text((700 + sx, 1225 + sy), f"{cap_lim}%", font=fval, fill=BLUE)
+
+    hairline(d, pad + sx, w - pad + sx, 1380 + sy)
+
+    d.text((pad + sx, 1450 + sy), "calibration log", font=flbl, fill=M)
+    d.text((pad + sx, 1505 + sy), f"{cal_rows} samples", font=fval, fill=W)
+    d.text((pad + sx, 1585 + sy), f"net {cal_mah} · float 4.35 V · raw qg {qg}%", font=flbl, fill=M2)
+
+    d.text((pad + sx, 1740 + sy), "56-pt factory lut (206B1)", font=fsub, fill=M2)
+    d.text((pad + sx, 1800 + sy), "vol↑×2 next · vol↓×2 prev", font=flbl, fill=M2)
+
+    draw_dots(d, w, h, 2, sx, sy)
+    return img
+
+
+def render_system(w, h, sx, sy):
+    img = Image.new("RGB", (w, h), (0, 0, 0))
+    d = ImageDraw.Draw(img)
+    fhdr = ImageFont.truetype(F_SEMI, 74)
+    fval = ImageFont.truetype(F_MED, 56)
+    fsub = ImageFont.truetype(F_REG, 40)
+    flbl = ImageFont.truetype(F_REG, 32)
+    pad = 88
+
+    d.text((pad + sx, 115 + sy), "system", font=fhdr, fill=W)
+    up = get_uptime()
+    ub = d.textbbox((0, 0), f"up {up}", font=fsub)
+    d.text((w - pad - 96 - (ub[2] - ub[0]) + sx, 134 + sy), f"up {up}", font=fsub, fill=M)
+
+    hairline(d, pad + sx, w - pad + sx, 245 + sy)
+
+    # CPU / thermals
+    d.text((pad + sx, 305 + sy), "soc peak", font=flbl, fill=M2)
+    d.text((pad + sx, 350 + sy), get_cpu_temp(), font=fval, fill=W)
+    d.text((400 + sx, 305 + sy), "cpu freq", font=flbl, fill=M2)
+    d.text((400 + sx, 350 + sy), get_cpu_freq(), font=fval, fill=W)
+    d.text((pad + sx, 465 + sy), "load", font=flbl, fill=M2)
+    d.text((pad + sx, 510 + sy), rd("/proc/loadavg", "0 0 0").rsplit(" ", 2)[0], font=fsub, fill=M)
+
+    hairline(d, pad + sx, w - pad + sx, 610 + sy)
+
+    # Network & MAC
+    ip = get_ip("wlan0")
+    usb_ip = get_ip("usb0")
+    mac = rd("/sys/class/net/wlan0/address", "—")
+    sig, rate, band = get_wifi()
+    d.text((pad + sx, 670 + sy), f"wi-fi · {band.lower()} · {sig} · {rate}", font=flbl, fill=M)
+    d.text((pad + sx, 720 + sy), ip, font=fval, fill=BLUE)
+    d.text((pad + sx, 795 + sy), f"mac {mac}", font=flbl, fill=M2)
+
+    hairline(d, pad + sx, w - pad + sx, 895 + sy)
+
+    # USB Type-C
+    dr = parse_active_bracket(rd(TYPEC_DATA_ROLE))
+    pr = parse_active_bracket(rd(TYPEC_POWER_ROLE))
+    pt = parse_active_bracket(rd(TYPEC_PORT_TYPE))
+    d.text((pad + sx, 955 + sy), f"usb type-c · {pt}", font=flbl, fill=M)
+    d.text((pad + sx, 1005 + sy), f"{dr} · {pr}", font=fval, fill=GREEN if pr == "sink" else AMBER)
+    d.text((pad + sx, 1080 + sy), f"rndis usb0 · {usb_ip}", font=flbl, fill=M2)
+
+    hairline(d, pad + sx, w - pad + sx, 1180 + sy)
+
+    # Docker containers
+    names = get_docker_names()
+    d.text((pad + sx, 1240 + sy), f"docker · {len(names)} running", font=flbl, fill=M)
+    if names:
+        for idx, nm in enumerate(names[:6]):
+            y = 1300 + idx * 62 + sy
+            d.ellipse([pad + sx, y + 16, pad + 16 + sx, y + 32], fill=GREEN)
+            d.text((pad + 34 + sx, y), nm[:26], font=fsub, fill=W)
+    else:
+        d.text((pad + sx, 1305 + sy), "no running containers", font=fsub, fill=M2)
+
+    d.text((pad + sx, 1740 + sy), f"storage · {get_disk()}", font=fsub, fill=M2)
+    mem_u, mem_of, _ = get_mem()
+    d.text((pad + sx, 1800 + sy), f"memory · {mem_u} {mem_of}", font=flbl, fill=M2)
+
+    draw_dots(d, w, h, 3, sx, sy)
+    return img
+
+
+def render_controls(w, h, sx, sy):
+    img = Image.new("RGB", (w, h), (0, 0, 0))
+    d = ImageDraw.Draw(img)
+    fhdr = ImageFont.truetype(F_SEMI, 74)
+    fsub = ImageFont.truetype(F_REG, 36)
+    fopt = ImageFont.truetype(F_MED, 34)
+    flbl = ImageFont.truetype(F_REG, 32)
+    pad = 88
+
+    cfg = load_conf()
+    cap_lim = rd(get_term_cap_path(), "100")
+    pt = parse_active_bracket(rd(TYPEC_PORT_TYPE))
+    pr = parse_active_bracket(rd(TYPEC_POWER_ROLE))
+
+    d.text((pad + sx, 115 + sy), "controls", font=fhdr, fill=W)
+    if toast_msg and time.monotonic() < toast_until:
+        tb = d.textbbox((0, 0), toast_msg, font=fsub)
+        d.text((w - pad - 96 - (tb[2] - tb[0]) + sx, 138 + sy), toast_msg, font=fsub, fill=GREEN)
+
+    hairline(d, pad + sx, w - pad + sx, 245 + sy)
+
+    new_boxes = []
+
+    def draw_row(y, label, options, is_active_fn, on_tap_fn):
+        d.text((pad + sx, y + sy), label, font=flbl, fill=M)
+        by0 = y + 54 + sy
+        by1 = by0 + 84
+        n = len(options)
+        gap = 14
+        total_w = w - 2 * pad - gap * (n - 1)
+        bw = total_w // n
+        for idx, (opt_label, opt_val) in enumerate(options):
+            x0 = pad + idx * (bw + gap) + sx
+            x1 = x0 + bw
+            active = is_active_fn(opt_val)
+            bg = (232, 236, 244) if active else (20, 22, 28)
+            fg = (12, 14, 18) if active else (175, 180, 192)
+            d.rounded_rectangle([x0, by0, x1, by1], radius=16, fill=bg)
+            ob = d.textbbox((0, 0), opt_label, font=fopt)
+            tx = x0 + (bw - (ob[2] - ob[0])) // 2
+            ty = by0 + (84 - (ob[3] - ob[1])) // 2 - 4
+            d.text((tx, ty), opt_label, font=fopt, fill=fg)
+            new_boxes.append((x0 - sx, by0 - sy, x1 - sx, by1 - sy, lambda v=opt_val: on_tap_fn(v)))
+
+    draw_row(
+        295, "screen timeout",
+        [("30s", 30), ("1m", 60), ("5m", 300), ("15m", 900), ("on", 0)],
+        lambda v: int(cfg.get("timeout_s", 60)) == v,
+        lambda v: update_conf("timeout_s", v),
+    )
+    draw_row(
+        495, "boot display",
+        [("off", False), ("on", True)],
+        lambda v: bool(cfg.get("boot_on", False)) == v,
+        lambda v: update_conf("boot_on", v),
+    )
+    draw_row(
+        695, "brightness",
+        [("dim", "dim"), ("med", "med"), ("high", "high")],
+        lambda v: cfg.get("brightness", "high") == v,
+        lambda v: update_conf("brightness", v),
+    )
+    draw_row(
+        895, "night dim (11pm–7am)",
+        [("on", True), ("off", False)],
+        lambda v: bool(cfg.get("night_dim", True)) == v,
+        lambda v: update_conf("night_dim", v),
+    )
+
+    hairline(d, pad + sx, w - pad + sx, 1085 + sy)
+
+    def set_cap_lim(v):
+        wr(get_term_cap_path(), str(v))
+        update_conf("term_capacity", int(v))
+        set_toast(f"charge cap → {v}%")
+
+    draw_row(
+        1135, "charge cap (saved)",
+        [("70%", "70"), ("80%", "80"), ("100%", "100")],
+        lambda v: cap_lim == v,
+        set_cap_lim,
+    )
+
+    def set_usb_mode(v):
+        if v == "auto":
+            wr(TYPEC_PORT_TYPE, "dual")
+        else:
+            wr(TYPEC_POWER_ROLE, v)
+        update_conf("usb_mode", v)
+        set_toast(f"usb → {v}")
+
+    draw_row(
+        1335, "usb type-c mode (saved)",
+        [("auto", "auto"), ("sink", "sink"), ("source", "source")],
+        lambda v: (pt == "dual" if v == "auto" else (pt != "dual" and pr == v)),
+        set_usb_mode,
+    )
+
+    d.text((pad + sx, 1560 + sy), "power button toggles screen anytime", font=flbl, fill=M2)
+    d.text((pad + sx, 1612 + sy), "double-click vol up / down flips pages", font=flbl, fill=M2)
+    d.text((pad + sx, 1664 + sy), "tap edges outside buttons to flip", font=flbl, fill=M2)
+
+    with hit_lock:
+        hitboxes[:] = new_boxes
+
+    draw_dots(d, w, h, 4, sx, sy)
+    return img
+
+
+def write_fb(img, w, h, bpp, stride):
+    if bpp == 32:
+        r, g, b = img.split()
+        raw = Image.merge("RGBA", (b, g, r, Image.new("L", (w, h), 255))).tobytes()
+    else:
+        raw = img.tobytes()
+    row_bytes = w * (bpp // 8)
+    pad = stride - row_bytes
+    if pad > 0:
+        z = b"\x00" * pad
+        raw = b"".join(raw[i:i + row_bytes] + z for i in range(0, len(raw), row_bytes))
+    with open("/dev/fb0", "wb") as fb:
+        fb.write(raw)
+
+
+def main():
+    global last_bl_state, last_activity
+    w, h, bpp, stride = get_fb_info()
+    try:
+        with open("/sys/class/graphics/fbcon/cursor_blink", "w") as f:
+            f.write("0\n")
+    except OSError:
+        pass
+
+    # Seed config if missing
+    if not os.path.exists(CONF_PATH):
+        save_conf(dict(DEFAULT_CONF))
+
+    threading.Thread(target=touch_thread, args=(w, h), daemon=True).start()
+    for dev, name in find_input_devs(lambda n: "resin" in n or "gpio-keys" in n):
+        threading.Thread(target=vol_key_thread, args=(dev, name), daemon=True).start()
+
+    renderers = [
+        render_phone,
+        render_clock,
+        render_battery,
+        render_system,
+        render_controls,
+    ]
+    last_bl_state = is_screen_on()
+    last_activity = time.monotonic()
+
+    while True:
+        redraw_event.clear()
+        on = is_screen_on()
+        # Reset idle timer when power button turns screen back on
+        if on and not last_bl_state:
+            last_activity = time.monotonic()
+            apply_brightness()
+        last_bl_state = on
+
+        if on:
+            cfg = load_conf()
+            to = int(cfg.get("timeout_s", 60))
+            if to > 0 and (time.monotonic() - last_activity) >= to:
+                print(f"idle timeout ({to}s) -> screen OFF", flush=True)
+                set_screen(False)
+                last_bl_state = False
+                redraw_event.wait(timeout=1)
+                continue
+
+            try:
+                sx, sy = pixel_shift()
+                with page_lock:
+                    cur = page
+                img = renderers[cur](w, h, sx, sy)
+                if power_menu:
+                    img = draw_power_menu(img, w, h, sx, sy)
+                else:
+                    draw_pwr_icon(ImageDraw.Draw(img), w, sx, sy)
+                write_fb(img, w, h, bpp, stride)
+            except Exception as e:
+                print(f"render error: {e}", flush=True)
+            wait_s = 1.0 if (toast_msg and time.monotonic() < toast_until) else 5.0
+        else:
+            wait_s = 1.0
+        redraw_event.wait(timeout=wait_s)
+
+
+if __name__ == "__main__":
+    main()

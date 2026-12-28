@@ -1,0 +1,12 @@
+[Unit]
+Description=RMX3081 minimal headless OLED status dashboard (/dev/fb0)
+After=local-fs.target rmx3081-mods.service
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=3
+ExecStart=/usr/bin/python3 /usr/local/bin/rmx3081-oled-dash
+
+[Install]
+WantedBy=multi-user.target

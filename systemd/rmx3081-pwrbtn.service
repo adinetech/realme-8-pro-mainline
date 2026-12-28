@@ -1,0 +1,12 @@
+[Unit]
+Description=RMX3081 power-button OLED blank/wake toggle and double-click LED torch
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=2
+ExecStart=/usr/bin/python3 /usr/local/bin/rmx3081-pwrbtn-blank
+
+[Install]
+WantedBy=multi-user.target

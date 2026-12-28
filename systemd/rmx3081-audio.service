@@ -1,0 +1,11 @@
+[Unit]
+Description=RMX3081 ALSA card0 & AW88261 bottom speaker initialization
+After=local-fs.target rmx3081-mods.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/rmx3081-audio-systemd
+
+[Install]
+WantedBy=multi-user.target

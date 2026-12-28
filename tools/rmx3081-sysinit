@@ -1,0 +1,87 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# RMX3081 post-mount system initialization:
+#   - Load optional extra kernel modules (Docker bridge/NAT, Venus video codec)
+#   - Restore persisted battery charge cap and USB Type-C role from oled.conf
+#   - Ensure FT5426 touchscreen is in active mode
+#   - Symlink Venus firmware from /mnt/modem/image and load qcom-venus
+#   - Keep USB RNDIS (172.16.42.1/24) up for emergency host SSH
+set -u
+
+KREL="$(uname -r)"
+MOD="/lib/modules/${KREL}/extra"
+
+load_mod() {
+    m="$1"
+    base="${m%.ko}"
+    modname="$(printf '%s' "$base" | tr '-' '_')"
+    if ! grep -q "^${modname} " /proc/modules 2>/dev/null; then
+        if [ -f "$MOD/$m" ]; then
+            insmod "$MOD/$m" 2>/dev/null || true
+        else
+            modprobe "$base" 2>/dev/null || true
+        fi
+    fi
+}
+
+for m in \
+    overlay.ko llc.ko stp.ko ipv6.ko bridge.ko veth.ko macvlan.ko ipvlan.ko \
+    nf_defrag_ipv4.ko nf_defrag_ipv6.ko nf_conntrack.ko nf_nat.ko \
+    x_tables.ko ip_tables.ko iptable_filter.ko iptable_nat.ko iptable_raw.ko iptable_mangle.ko \
+    xt_addrtype.ko xt_conntrack.ko xt_comment.ko xt_nat.ko xt_MASQUERADE.ko \
+    br_netfilter.ko; do
+    load_mod "$m"
+done
+
+# Restore persisted UI settings (charge cap + USB Type-C mode)
+TERM_CAP=100
+USB_MODE=auto
+if [ -f /var/lib/rmx3081/oled.conf ]; then
+    TERM_CAP=$(python3 -c "import json; print(int(json.load(open('/var/lib/rmx3081/oled.conf')).get('term_capacity', 100)))" 2>/dev/null || echo 100)
+    USB_MODE=$(python3 -c "import json; print(json.load(open('/var/lib/rmx3081/oled.conf')).get('usb_mode', 'auto'))" 2>/dev/null || echo auto)
+fi
+
+if [ -w /sys/class/power_supply/qcom_qg/charge_control_end_threshold ]; then
+    echo "$TERM_CAP" > /sys/class/power_supply/qcom_qg/charge_control_end_threshold 2>/dev/null || true
+elif [ -w /sys/class/power_supply/pm6150-charger/charge_control_end_threshold ]; then
+    echo "$TERM_CAP" > /sys/class/power_supply/pm6150-charger/charge_control_end_threshold 2>/dev/null || true
+fi
+
+if [ -w /sys/class/typec/port0/port_type ]; then
+    case "$USB_MODE" in
+        auto)   echo dual > /sys/class/typec/port0/port_type 2>/dev/null || true ;;
+        sink)   echo sink > /sys/class/typec/port0/power_role 2>/dev/null || true ;;
+        source) echo source > /sys/class/typec/port0/power_role 2>/dev/null || true ;;
+    esac
+fi
+
+# Wake FT5426 touchscreen into active mode if i2cset is available
+if command -v i2cset >/dev/null 2>&1; then
+    i2cset -y -f 7 0x38 0x86 0x00 2>/dev/null || true
+    i2cset -y -f 7 0x38 0xa5 0x00 2>/dev/null || true
+fi
+
+# Enable IPv4 forwarding for Docker bridge/NAT
+echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true
+
+# Symlink Venus firmware from read-only /mnt/modem/image if present
+if [ -d /mnt/modem/image ] && [ -f /mnt/modem/image/venus.mdt ]; then
+    mkdir -p /lib/firmware/qcom/sm7125/realme/rmx3081
+    for f in venus.b00 venus.b01 venus.b02 venus.b03 venus.b04 venus.mdt; do
+        [ -e "/lib/firmware/qcom/sm7125/realme/rmx3081/$f" ] || \
+            ln -sf "/mnt/modem/image/$f" "/lib/firmware/qcom/sm7125/realme/rmx3081/$f"
+    done
+fi
+
+# Load Qualcomm Venus hardware video codec modules after firmware links exist
+for m in videobuf2-dma-contig.ko v4l2-mem2mem.ko venus-core.ko venus-dec.ko venus-enc.ko; do
+    load_mod "$m"
+done
+
+# Ensure USB RNDIS stays up on 172.16.42.1/24
+if [ -d /sys/class/net/usb0 ]; then
+    ip addr replace 172.16.42.1/24 dev usb0 2>/dev/null || true
+    ip link set usb0 up 2>/dev/null || true
+fi
+
+exit 0

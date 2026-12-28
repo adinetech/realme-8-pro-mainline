@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "max_current_ma": 3000,
+  "min_current_ma": 500,
+  "step_ma": 500,
+  "vbat_soft_mv": 3350,
+  "vbat_hard_mv": 3300,
+  "vbat_resume_mv": 3600,
+  "soc_floor": 10,
+  "tbat_soft_c": 43.0,
+  "tbat_hard_c": 45.0,
+  "tbat_resume_c": 42.0,
+  "tpmic_soft_c": 70.0,
+  "tpmic_hard_c": 75.0,
+  "tpmic_resume_c": 68.0,
+  "soft_cooldown_s": 10,
+  "hard_cooldown_s": 30,
+  "max_restarts": 10,
+  "poll_s": 1.0
+}

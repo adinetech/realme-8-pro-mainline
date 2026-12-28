@@ -3,14 +3,14 @@
 [![Repo Checks](https://github.com/adinetech/realme-8-pro-mainline/actions/workflows/ci.yml/badge.svg)](https://github.com/adinetech/realme-8-pro-mainline/actions/workflows/ci.yml)
 [![License: GPL-2.0-only](https://img.shields.io/badge/License-GPL--2.0--only-blue.svg)](LICENSE)
 
-Mainline Linux bring-up, kernel patches, device tree, and tooling for the
-**Realme 8 Pro** (`RMX3081`, Qualcomm Snapdragon 720G / `SM7125`), running
-native **Ubuntu Server `24.04.5 LTS`** (`systemd` PID 1) on internal UFS with
-microSD fallback.
+Mainline Linux bring-up, kernel patches, device tree, systemd services, and
+reproducible build tooling for the **Realme 8 Pro** (`RMX3081`, Qualcomm
+Snapdragon 720G / `SM7125`), running native **Ubuntu Server `24.04 LTS`**
+(`systemd` PID 1) on internal UFS with microSD fallback.
 
 - **Kernel base:** `sm7125-mainline/linux` (`linux-6.14.7`, commit `d7ab6144b`)
-- **Current golden image:** `mainline-6.14.7-layer14j-qg-fix.img` (`SHA-256: 94f79a9a...f2f`)
-- **Docs:** [Hardware & QHEE Notes](MAINLINE.md) · [Upstreaming Guide](UPSTREAMING.md) · [Contributing](CONTRIBUTING.md) · [License](LICENSE)
+- **Latest release:** [GitHub Releases](https://github.com/adinetech/realme-8-pro-mainline/releases) (`Layer 14j`)
+- **Docs:** [Install Guide](INSTALL.md) · [Hardware & QHEE Notes](MAINLINE.md) · [Upstreaming Guide](UPSTREAMING.md) · [Contributing](CONTRIBUTING.md)
 
 ---
 
@@ -18,7 +18,7 @@ microSD fallback.
 
 | Subsystem | Status | Summary |
 | :--- | :---: | :--- |
-| Boot / SoC / UFS | Working | Direct ABL/AVB boot, internal UFS `/dev/sda10` (`~200 MiB/s`), microSD fallback |
+| Boot / SoC / UFS | Working | Direct ABL/AVB boot, internal UFS `userdata` (`~200 MiB/s`), microSD fallback |
 | OLED display & touch | Working | Samsung `AMS643XY01` (`1080x2400`), DPU, backlight, `ft5426` touch, Layer 12e power-button wake fix |
 | GPU (Adreno 618) | Working | Freedreno (`GLES 3.2`); `a615_zap.mbn` authenticates (`a0=0`) with SHM Bridge disabled |
 | Wi-Fi (`WCN3990`) | Working | `ath10k_snoc`, auto-connect via `NetworkManager` (`2.4` / `5 GHz`), `wifi.powersave = 2`, PMF/ADDBA stall fix (`0015`) |
@@ -31,14 +31,55 @@ microSD fallback.
 | Video codec (`qcom-venus`) | Working | Hardware V4L2 M2M decoder (`/dev/video12`: 1080p `H.264` ~79 FPS, `HEVC` ~81 FPS) & encoder (`/dev/video13`: 1080p `H.264` ~76 FPS, `HEVC` ~82 FPS via GStreamer `v4l2h264enc`/`v4l2h265enc`), runtime PM `suspended` when idle |
 | Power management (`cpuidle` / `s2idle`) | Working | PSCI OSI `cpuidle` (`WFI`, `cpu-sleep-0-0/1`), cluster `S0`/`S1` (CX retention) & `S2` (AOSS), `QCOM_ICC_BWMON`, `0` `sync_state()` blockers, `s2idle` suspend/resume verified |
 | Containers (Docker) | Working | Docker `29.1.3` with `cgroup2`, `overlay2`, full `docker0` bridge + NAT modules |
-| Haptics / Flash / RGB LED | Working | `pm6150_vib`, `pm6150l_flash`, PM6150L `rgb:status` (LPG 1/2/3) |
-| Thermals / RTC | Working | `qcom-tsens`, PMIC zones, battery thermistor ADC, `/dev/rtc0` |
-| USB Wi-Fi / Ethernet | Configured | Built-in `MT7601U` (`148f:7601`) & `AX88179/AX88178A` with hotplug watcher (adapter test pending) |
+| Haptics / Flash / RGB LED | Working | `pm6150_vib`, `pm6150l_flash` (double-press power button torch), PM6150L `rgb:status` (LPG 1/2/3) |
+| Thermals / RTC | Working | `qcom-tsens`, PMIC zones, battery thermistor ADC, `/dev/rtc0` + SNTP sync |
+| USB Wi-Fi / Ethernet | Configured | Built-in `MT7601U` (`148f:7601`) & `AX88179/AX88178A` |
 | Cellular / Modem / GPS | Partial | `remoteproc0` + `rmtfs` + `qrtr` live; QMI `online` RF & multi-RAT **LTE + GSM** tower/network scan verified (no SIM); `rmnet_ipa0` data / `ModemManager` pending |
 | Other cameras / IIO sensors | Not started | Main/macro/depth/front cameras and accel/gyro/prox/ALS not yet wired |
 
-See **[MAINLINE.md](MAINLINE.md)** for full register-level checkpoints, SHA-256
-rollback baselines (`Layer 3`–`Layer 13c`), camera pipeline details, and debug notes.
+See **[MAINLINE.md](MAINLINE.md)** for register-level checkpoints, SHA-256
+rollback baselines, camera pipeline details, and debug notes.
+
+---
+
+## Quick Start
+
+For full step-by-step instructions (including backing up stock `boot`, microSD
+vs UFS setup, and returning to Android), see **[INSTALL.md](INSTALL.md)**.
+
+### 1. Install userspace daemons & systemd services (on the phone)
+
+```sh
+sudo ./tools/install.sh                        # core daemons, udev, NetworkManager, logind
+sudo ./tools/install.sh --with-oled --with-docker
+```
+
+### 2. Build kernel, modules, initramfs & AVB-signed `boot.img` (from source)
+
+```sh
+docker build --platform linux/arm64 -t rmx3081-mainline-builder mainline/
+./tools/extract-firmware.sh --adb              # pull GPU/Wi-Fi blobs from your phone
+
+docker run --rm --platform linux/arm64 \
+  -v "$PWD:/work" -v rmx3081_mainline_src:/src -w /work \
+  rmx3081-mainline-builder bash /work/mainline/build_boot.sh
+```
+
+Produces `out/rmx3081-mainline-boot.img` (packed with `build/mkbootimg.py` and
+AVB-signed) plus `out/modules-6.14.7-sm7125.tar.gz`.
+
+### 3. Build a clean Ubuntu `24.04` arm64 rootfs (with all tools pre-installed)
+
+```sh
+docker run --rm --privileged --platform linux/arm64 \
+  -v "$PWD:/work" ubuntu:24.04 bash /work/mainline/build_rootfs_ubuntu.sh
+```
+
+### 4. Verify repository checks
+
+```sh
+./tools/check-repo.sh
+```
 
 ---
 
@@ -49,78 +90,23 @@ rollback baselines (`Layer 3`–`Layer 13c`), camera pipeline details, and debug
   and breaking `rmtfs_mem`, `a615_zap`, and `adsp`. Blacklisting `qcom,atoll-ab`
   and `qcom,atoll-ab-idp` unlocks GPU ZAP, Wi-Fi, ADSP audio, and modem simultaneously.
 - **Upstream-style in-kernel battery & SMB5 charger stack (`0010`–`0014`):**
-  Moves RMX3081's exact 56-point × 5-temperature (`0/10/25/40/50 °C`) OCV curve
-  and live-measured `R_int = 95 mΩ` into standard DT `simple-battery` properties
-  (`sm7125-realme-rmx3081.dts`). Upgrades in-kernel `qcom_qg` (`0010`–`0011`) with
-  `PERPH_SUBTYPE` `10A` ADC scaling, standard current sign, monotonic coulomb
-  counting, PMIC SDAM persistence, dynamic capacity learning, and QG voltage IRQs,
-  paired with a clean DT-bound in-kernel `qcom_smb5_charger` (`0012`–`0014`)
-  exposing `charge_behaviour` and `charge_control_{start,end}_threshold` (true AC
-  passthrough via `CHARGING_ENABLE_CMD=0`), eliminating both out-of-tree modules
-  and the `SCOPE=Device` workaround.
-- **Native `40–48 W` USB-PD PPS 2:1 Direct Charge-Pump Fast Charging (`Layer 14e`–`14j`):**
-  Unlocks standard USB-PD `9 V / 3 A` (`0016`, `bq2597x` OVP bypass) and full
-  **USB-PD PPS 2:1 direct charge-pump charging** on RMX3081's `SC8541` (`5-0065`)
-  hardware — without requiring a proprietary SuperDart brick (`op-sink-microwatt`
-  lowered to `5 W` for `tcpm` PPS control). `tools/rmx3081-pps-chg` +
-  `tools/rmx3081-pps-ctl` implement the 4-stage factory curve: peak CC (verified
-  at **`40.9 W` USB-C / `38.6 W` (`8.64 A`) into the battery at `94.6%` efficiency**
-  while cooling `PM6150` by `-14.2 °C`), `Tbat` thermal hysteresis ladder
-  (`38.5/39.5/42.0/43.0 °C`), `4.485 V` FFC terminal-voltage taper, `5 s` hardware
-  watchdog, and clean handoff to `PM6150` hardware CV (`< 100 mA` → `100% Full`).
+  Standard DT `simple-battery` 56-pt × 5-temp OCV curve + `R_int = 95 mΩ`,
+  in-kernel `qcom_qg` with `10A` ADC subtype (`sm7125-mainline/linux` PR #13 & #14),
+  monotonic coulomb counting, PMIC SDAM persistence, and DT-bound
+  `qcom_smb5_charger` with true AC passthrough (`charge_control_*`).
+- **Native `40–48 W` USB-PD PPS 2:1 Direct Charge-Pump (`Layer 14e`–`14j`):**
+  Unlocks `9 V / 3 A` fixed PD (`0016`) and `SC8541` (`5-0065`) 2:1 direct
+  charge-pump PPS fast charging over any standard 5 A PPS charger (`40.9 W`
+  USB-C / `38.6 W` (`8.64 A`) into the battery at `94.6%` efficiency while
+  cooling `PM6150` by `-14.2 °C`) via `tools/rmx3081-pps-chg` + `rmx3081-pps-ctl`.
 - **Reverse USB-C `5 V / 3 A` (`15 W`) Powerbank Mode (`Layer 14h`–`14i`):**
-  Raises Type-C source PDO and `pm6150_vbus` limit to the `PM6150` hardware max
-  (`5 V / 3.0 A`), paired with writable `otg_current_limit` sysfs (`0017`, `500 mA`
-  steps) and `tools/rmx3081-rev-guard` / `tools/rmx3081-rev-ctl` for live
-  battery-sag, SOC-floor, thermal throttling, and automatic `SC8541` (`5-0065`)
-  `EN_OTG | ACDRV2` (`0x0F = 0x22`) OVP FET bypass (eliminating `666 mV` of
-  reverse body-diode drop; verified **`10.95 W` / `2.71 A`** delivered into a
-  MacBook).
-- **Camera & audio fixes:** `hi846` lane-table + runtime-PM bugfixes + 8MP `288 MHz`
-  mode (`0003`–`0005`), `pm8008` regulator-only probe (`0002`), and `aw88261` PID `0x1852`
-  smart-PA support (`0008`).
+  Writable `otg_current_limit` sysfs (`0017`, `500 mA` steps) +
+  `tools/rmx3081-rev-guard` / `rmx3081-rev-ctl` with automatic `SC8541`
+  `EN_OTG | ACDRV2` OVP FET bypass (verified `10.95 W` / `2.71 A` delivered).
 - **Power management, Wi-Fi PMF & hardware video (`Layer 14b`–`14d`):**
-  Fixes WCN3990 PMF/ADDBA stalls in `ath10k` (`0015`), enables PSCI OSI `cpuidle`
-  and `QCOM_ICC_BWMON` with `0` `sync_state()` blockers (dropping `clk_ignore_unused`,
-  `pd_ignore_unused`, and `cpuidle.off=1`) plus verified `s2idle` suspend/resume,
-  and enables `qcom-venus` hardware decode/encode (`/dev/video12`–`13`) via post-mount
-  kernel modules with clean runtime PM suspension.
-
----
-
-## Quick Start
-
-### 1. Build kernel, DTB & initramfs
-
-Prerequisites: Docker/OrbStack and OpenSSL.
-
-```sh
-./build/generate_testkey.sh   # local dev-only AVB key (gitignored)
-
-docker run --rm -v "$PWD:/work" -v rmx3081_mainline_src:/src -w /work \
-  rmx3081-mainline-builder bash /work/mainline/build_layer2.sh
-```
-
-### 2. Sign a boot image (AVB)
-
-```sh
-python3 build/avbtool.py add_hash_footer \
-  --image out/mainline-layer3-boot.img \
-  --partition_name boot \
-  --partition_size 67108864 \
-  --key build/testkey_rsa2048.pem \
-  --algorithm SHA256_RSA2048
-```
-
-### 3. Verify repository checks
-
-```sh
-./tools/check-repo.sh
-```
-
-Runs `bash -n`, `shellcheck -S warning`, Python syntax checks (including
-extensionless helpers), patch header audit, and secret hygiene scanning. The
-same check runs on GitHub Actions for every push and PR.
+  WCN3990 PMF/ADDBA fix (`0015`), PSCI OSI `cpuidle` + `QCOM_ICC_BWMON` with
+  `0` `sync_state()` blockers and verified `s2idle`, plus `qcom-venus` 1080p
+  hardware decode/encode (`/dev/video12`–`13`).
 
 ---
 
@@ -128,12 +114,16 @@ same check runs on GitHub Actions for every push and PR.
 
 | Path | Purpose |
 | :--- | :--- |
-| `mainline/dts/` | Canonical board DTS (`sm7125-realme-rmx3081.dts`) and downstream ABL stubs |
+| `mainline/dts/` | Canonical board DTS (`sm7125-realme-rmx3081.dts`) and ABL stubs |
 | `mainline/patches/` | Unified kernel patch series (`0002`–`0017`) — see [`mainline/patches/README.md`](mainline/patches/README.md) |
-| `mainline/modules/` | Legacy Layer 13c out-of-tree battery/charger modules (superseded by in-kernel `0010`–`0014`) |
-| `mainline/build_*.sh` | Kernel, DTB, initramfs, and rootfs build scripts |
-| `tools/` | Runtime helpers: `rmx3081-pps-chg`/`ctl` (40–48 W PPS 2:1 CP), `rmx3081-rev-guard`/`ctl` (15 W reverse USB-C), `rmx3081-batt-guard`, `99-rmx3081-usb0.rules`, `hi846_raw2png.py`, login1 shim, `check-repo.sh` |
-| `build/` | Mainline AVB signing tools (`avbtool.py`, `generate_testkey.sh`) |
+| `mainline/configs/` | Canonical Layer 14j kernel config fragment (`rmx3081.fragment`) |
+| `mainline/build_*.sh` | Reproducible one-command `boot.img` (`build_boot.sh`) and Ubuntu `24.04` rootfs (`build_rootfs_ubuntu.sh`) builders |
+| `mainline/modules/` | Legacy Layer 13c out-of-tree battery/charger shims (superseded by `0010`–`0014`) |
+| `systemd/` | `systemd` service units for audio, battery guard, 48 W PPS, 15 W reverse USB-C, power button/torch, OLED dashboard, NTP, and module init |
+| `configs/` | System configs: udev (`99-rmx3081-usb0.rules`), NetworkManager, logind, Docker drop-in, and default `/etc/rmx3081/*.json` |
+| `tools/` | `install.sh` (one-command installer), `extract-firmware.sh`, runtime daemons/CLIs (`rmx3081-*`), `hi846_raw2png.py`, `check-repo.sh` |
+| `tools/legacy/` | Legacy Layer 7–9 Alpine/Sway/Phosh chroot helpers |
+| `build/` | Boot packing (`mkbootimg.py`) and AVB signing (`avbtool.py`, `generate_testkey.sh`) |
 
 Large images, firmware blobs, backups, kernel trees, keys, and local handoff
 notes are intentionally excluded via `.gitignore`.

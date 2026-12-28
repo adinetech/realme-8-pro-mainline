@@ -1,0 +1,13 @@
+[Unit]
+Description=RMX3081 kernel modules, charge cap, Type-C role, Venus codec, and USB RNDIS init
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target docker.service containerd.service NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/rmx3081-sysinit
+
+[Install]
+WantedBy=multi-user.target

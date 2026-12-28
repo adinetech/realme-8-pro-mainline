@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Retry deferred SoundWire / WCD9375 platform probes on cold boot and unmute
+# the AW88261 bottom speaker mixer path on card0 (Realme-8-Pro).
+set -u
+
+i=0
+while [ ! -d /proc/asound/card0 ] && [ "$i" -lt 15 ]; do
+    if [ "$i" -ge 2 ]; then
+        echo 627c0000.pinctrl > /sys/bus/platform/drivers_probe 2>/dev/null || true
+        echo 62770000.codec > /sys/bus/platform/drivers_probe 2>/dev/null || true
+        echo 62600000.rxmacro > /sys/bus/platform/drivers_probe 2>/dev/null || true
+        echo 62620000.txmacro > /sys/bus/platform/drivers_probe 2>/dev/null || true
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+
+if [ -d /proc/asound/card0 ]; then
+    [ -f /var/lib/alsa/asound.state ] && command -v alsactl >/dev/null 2>&1 && \
+        alsactl restore 0 2>/dev/null || true
+    command -v amixer >/dev/null 2>&1 && \
+        amixer -c 0 cset name="TERT_MI2S_RX Audio Mixer MultiMedia1" 1 2>/dev/null || true
+fi
+
+exit 0

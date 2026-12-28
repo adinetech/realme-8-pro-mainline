@@ -25,6 +25,7 @@ mainline/extracted/
 # Local handover / agent context (never publish)
 HANDOVER.md
 HANDOFF.md
+*_HANDOFF.md
 AGENTS.md
 CLAUDE.md
 .opencode/

@@ -11,15 +11,18 @@ SHELL_FILES=(
   build/*.sh
   mainline/*.sh
   tools/*.sh
+  tools/rmx3081-audio-systemd
   tools/rmx3081-batt-guard
-  tools/rmx3081-cam-boot-hook
   tools/rmx3081-cam-snap
-  tools/rmx3081-iw
   tools/rmx3081-pan-up
-  tools/rmx3081-wifi-up
-  tools/rmx3081-wifi-watch
-  tools/rmx3081-wpa_supplicant
-  tools/udhcpc-default.script
+  tools/rmx3081-sysinit
+  tools/legacy/*.sh
+  tools/legacy/rmx3081-cam-boot-hook
+  tools/legacy/rmx3081-iw
+  tools/legacy/rmx3081-wifi-up
+  tools/legacy/rmx3081-wifi-watch
+  tools/legacy/rmx3081-wpa_supplicant
+  tools/legacy/udhcpc-default.script
 )
 for f in "${SHELL_FILES[@]}"; do
   [ -f "$f" ] || continue
@@ -41,8 +44,16 @@ fi
 echo "==> Checking Python syntax"
 PY_FILES=(
   build/avbtool.py
+  build/mkbootimg.py
   tools/hi846_raw2png.py
-  tools/rmx3081-login1-backlight
+  tools/rmx3081-ntp-sync
+  tools/rmx3081-oled-dash
+  tools/rmx3081-pps-chg
+  tools/rmx3081-pps-ctl
+  tools/rmx3081-pwrbtn-blank
+  tools/rmx3081-rev-ctl
+  tools/rmx3081-rev-guard
+  tools/legacy/rmx3081-login1-backlight
 )
 for f in "${PY_FILES[@]}"; do
   [ -f "$f" ] || continue
@@ -51,6 +62,50 @@ for f in "${PY_FILES[@]}"; do
     fail=1
   fi
 done
+
+echo "==> Validating JSON configs and systemd service units"
+if ! python3 -B - << 'EOF'
+import configparser, glob, json, os, shlex, sys
+
+err = 0
+for jf in sorted(glob.glob("configs/**/*.json", recursive=True)):
+    try:
+        with open(jf, encoding="utf-8") as fh:
+            json.load(fh)
+    except Exception as e:
+        print(f"FAIL: invalid JSON in {jf}: {e}")
+        err = 1
+
+for uf in sorted(glob.glob("systemd/*.service")):
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        cp.read(uf, encoding="utf-8")
+    except Exception as e:
+        print(f"FAIL: invalid systemd unit {uf}: {e}")
+        err = 1
+        continue
+    for sec in ("Unit", "Service", "Install"):
+        if sec not in cp:
+            print(f"FAIL: {uf} missing [{sec}] section")
+            err = 1
+    exec_start = cp.get("Service", "ExecStart", fallback="").strip()
+    if not exec_start:
+        print(f"FAIL: {uf} missing ExecStart")
+        err = 1
+        continue
+    tokens = shlex.split(exec_start)
+    # Locate the /usr/local/bin/<tool> target and ensure it exists in tools/
+    target = next((t for t in tokens if t.startswith("/usr/local/bin/")), None)
+    if target:
+        tool_name = os.path.basename(target)
+        if not os.path.isfile(os.path.join("tools", tool_name)):
+            print(f"FAIL: {uf} references {target} which is missing from tools/")
+            err = 1
+sys.exit(err)
+EOF
+then
+  fail=1
+fi
 
 echo "==> Checking relative Markdown links and trailing newlines"
 if ! python3 -B - << 'EOF'

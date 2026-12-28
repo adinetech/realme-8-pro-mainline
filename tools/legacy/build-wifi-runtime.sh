@@ -39,18 +39,18 @@ for shared in libc.so.6 libm.so.6 libcap.so.2; do
     ln -s ../../../camtools/lib/aarch64-linux-gnu/"$shared" \
         "$RUNTIME/lib/aarch64-linux-gnu/$shared"
 done
-install -m 0755 "$WORK/tools/rmx3081-wpa_supplicant" "$STAGE/usr/local/bin/wpa_supplicant"
-install -m 0755 "$WORK/tools/rmx3081-iw" "$STAGE/usr/local/bin/iw"
+install -m 0755 "$WORK/tools/legacy/rmx3081-wpa_supplicant" "$STAGE/usr/local/bin/wpa_supplicant"
+install -m 0755 "$WORK/tools/legacy/rmx3081-iw" "$STAGE/usr/local/bin/iw"
 cat > "$STAGE/usr/local/bin/udhcpc" <<'EOF'
 #!/bin/sh
 exec /usr/local/wifitools/busybox udhcpc "$@"
 EOF
 chmod 0755 "$STAGE/usr/local/bin/udhcpc"
-install -m 0755 "$WORK/tools/rmx3081-wifi-up" "$STAGE/usr/local/bin/rmx3081-wifi-up"
+install -m 0755 "$WORK/tools/legacy/rmx3081-wifi-up" "$STAGE/usr/local/bin/rmx3081-wifi-up"
 install -m 0755 "$WORK/tools/rmx3081-pan-up" "$STAGE/usr/local/bin/rmx3081-pan-up"
-install -m 0755 "$WORK/tools/rmx3081-wifi-watch" "$STAGE/usr/local/bin/rmx3081-wifi-watch"
-install -m 0755 "$WORK/tools/rmx3081-cam-boot-hook" "$STAGE/usr/local/bin/rmx3081-cam-boot-hook"
-install -m 0755 "$WORK/tools/udhcpc-default.script" "$STAGE/usr/local/etc/udhcpc.script"
+install -m 0755 "$WORK/tools/legacy/rmx3081-wifi-watch" "$STAGE/usr/local/bin/rmx3081-wifi-watch"
+install -m 0755 "$WORK/tools/legacy/rmx3081-cam-boot-hook" "$STAGE/usr/local/bin/rmx3081-cam-boot-hook"
+install -m 0755 "$WORK/tools/legacy/udhcpc-default.script" "$STAGE/usr/local/etc/udhcpc.script"
 install -m 0644 "$FW" "$STAGE/usr/local/firmware/mt7601u.bin"
 install -m 0644 "$LICENSE" "$STAGE/usr/local/share/doc/mt7601u-firmware/LICENCE.ralink_a_mediatek_company_firmware"
 ln -s /usr/local/firmware/mt7601u.bin "$STAGE/lib/firmware/mt7601u.bin"

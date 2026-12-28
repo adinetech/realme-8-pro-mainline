@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Power button handler for headless RMX3081:
+
+  Single press  -> toggle OLED backlight (honoring /var/lib/rmx3081/oled.conf)
+  Double press  -> toggle hardware LED torch (white:flash + white:flash_1)
+"""
+import glob
+import json
+import select
+import struct
+import sys
+import time
+from datetime import datetime
+
+EV_KEY = 0x01
+KEY_POWER = 116
+BL_POWER = "/sys/class/backlight/ae94000.dsi.0/bl_power"
+BL_BRIGHT = "/sys/class/backlight/ae94000.dsi.0/brightness"
+TORCH_LEDS = [
+    "/sys/class/leds/white:flash/brightness",
+    "/sys/class/leds/white:flash_1/brightness",
+]
+TORCH_LEVEL = 180  # continuous safe bright torch (0..255)
+DOUBLE_CLICK_S = 0.32
+CONF_PATH = "/var/lib/rmx3081/oled.conf"
+BRIGHT_MAP = {"dim": 150, "med": 450, "high": 800}
+FMT = "llHHI"
+SIZE = struct.calcsize(FMT)
+
+
+def load_conf():
+    cfg = {"timeout_s": 60, "boot_on": False, "brightness": "high", "night_dim": True}
+    try:
+        with open(CONF_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict):
+                cfg.update(data)
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
+def target_brightness():
+    cfg = load_conf()
+    name = cfg.get("brightness", "high")
+    if cfg.get("night_dim", True):
+        hr = datetime.now().astimezone().hour
+        if hr >= 23 or hr < 7:
+            return BRIGHT_MAP["dim"]
+    return BRIGHT_MAP.get(name, 800)
+
+
+def is_screen_on():
+    try:
+        with open(BL_POWER, encoding="utf-8") as f:
+            return f.read().strip() == "0"
+    except OSError:
+        return False
+
+
+def is_torch_on():
+    for p in TORCH_LEDS:
+        try:
+            with open(p, encoding="utf-8") as f:
+                if int(f.read().strip() or "0") > 0:
+                    return True
+        except (OSError, ValueError):
+            pass
+    return False
+
+
+def set_torch(on: bool):
+    val = str(TORCH_LEVEL if on else 0)
+    for p in TORCH_LEDS:
+        try:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(val + "\n")
+        except OSError as e:
+            print(f"torch error ({p}): {e}", file=sys.stderr, flush=True)
+    print(f"torch={'ON' if on else 'OFF'} level={val}", flush=True)
+
+
+def set_screen(on: bool):
+    try:
+        if on:
+            b = target_brightness()
+            with open(BL_POWER, "w", encoding="utf-8") as f:
+                f.write("0\n")
+            with open(BL_BRIGHT, "w", encoding="utf-8") as f:
+                f.write(f"{b}\n")
+            print(f"screen=ON bright={b}", flush=True)
+        else:
+            with open(BL_BRIGHT, "w", encoding="utf-8") as f:
+                f.write("0\n")
+            with open(BL_POWER, "w", encoding="utf-8") as f:
+                f.write("4\n")
+            print("screen=OFF", flush=True)
+    except OSError as e:
+        print(f"backlight error: {e}", file=sys.stderr, flush=True)
+
+
+def find_pwrkey():
+    for name_path in sorted(glob.glob("/sys/class/input/event*/device/name")):
+        try:
+            with open(name_path, encoding="utf-8") as f:
+                if "pwrkey" in f.read():
+                    ev = name_path.split("/")[4]
+                    return f"/dev/input/{ev}"
+        except OSError:
+            pass
+    return "/dev/input/event1"
+
+
+def main():
+    dev = find_pwrkey()
+    cfg = load_conf()
+    boot_on = bool(cfg.get("boot_on", False))
+    print(f"listening on {dev} (boot_on={boot_on}, double-click=torch)", flush=True)
+    set_screen(boot_on)
+    set_torch(False)
+
+    pending_single = False
+    first_press_ts = 0.0
+
+    with open(dev, "rb", buffering=0) as f:
+        while True:
+            if pending_single:
+                rem = DOUBLE_CLICK_S - (time.monotonic() - first_press_ts)
+                if rem <= 0:
+                    pending_single = False
+                    set_screen(not is_screen_on())
+                    continue
+                r, _, _ = select.select([f], [], [], rem)
+                if not r:
+                    pending_single = False
+                    set_screen(not is_screen_on())
+                    continue
+            data = f.read(SIZE)
+            if len(data) < SIZE:
+                continue
+            _, _, typ, code, val = struct.unpack(FMT, data)
+            if typ == EV_KEY and code == KEY_POWER and val == 1:
+                now = time.monotonic()
+                if pending_single and (now - first_press_ts) <= DOUBLE_CLICK_S:
+                    pending_single = False
+                    set_torch(not is_torch_on())
+                else:
+                    pending_single = True
+                    first_press_ts = now
+
+
+if __name__ == "__main__":
+    main()

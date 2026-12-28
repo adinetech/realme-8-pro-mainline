@@ -1,3 +1,0 @@
-# Re-assign the USB RNDIS gadget interface IP whenever dwc3 switches
-# host -> device and g_ether tears down and recreates usb0.
-ACTION=="add", SUBSYSTEM=="net", KERNEL=="usb0", RUN+="/usr/sbin/ip addr replace 172.16.42.1/24 dev %k", RUN+="/usr/sbin/ip link set %k up"

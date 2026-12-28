@@ -1,0 +1,3 @@
+# Restore USB RNDIS gadget link/IPv4 after dwc3 host -> device role switch
+# (e.g. unplugging an OTG hub/SSD and reconnecting to a host PC).
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="usb0", RUN+="/usr/sbin/ip addr replace 172.16.42.1/24 dev %k", RUN+="/usr/sbin/ip link set %k up"
