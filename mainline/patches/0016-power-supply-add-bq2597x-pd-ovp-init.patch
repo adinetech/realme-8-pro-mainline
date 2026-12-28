@@ -1,0 +1,175 @@
+From: adinetech <adinevikas925@gmail.com>
+Subject: [PATCH] power: supply: add bq2597x PD/QC OVP bypass init driver
+
+The Realme 8 Pro (RMX3081 / 20711) places a switched-capacitor charge
+pump / series OVP switch at i2c5 address 0x65 (described downstream as
+"oplus,bq2597x-standalone"). At power-on reset (reg 0x06 = 0x26,
+reg 0x0e = 0x00), its input OVP isolates PM6150 USBIN above ~6.35 V,
+causing native 9 V USB-PD negotiation to drop out before PS_RDY.
+
+Add a minimal built-in I2C driver that applies the downstream
+bq2597x_hardware_init_pd_qc() register configuration (0x06 = 0x46,
+0x0e = 0x24) on probe and resume while leaving reg 0x0f untouched so
+charge-pump switching remains disabled and USB-PD 9 V passes safely
+through to PM6150.
+
+Signed-off-by: adinetech <adinevikas925@gmail.com>
+---
+ drivers/power/supply/Kconfig          |  10 +++
+ drivers/power/supply/Makefile         |   1 +
+ drivers/power/supply/bq2597x_pd_ovp.c | 113 ++++++++++++++++++++++++++
+ 3 files changed, 124 insertions(+)
+ create mode 100644 drivers/power/supply/bq2597x_pd_ovp.c
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index d0e5d5f..6d7b9e3 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1048,6 +1048,16 @@ config CHARGER_QCOM_SMB5
+ 	  status, current/voltage limits, software JEITA supervision, and
+ 	  charge control thresholds via the power supply class.
+ 
++config CHARGER_BQ2597X_PD_OVP
++	tristate "Oplus BQ2597x PD/QC OVP bypass init driver"
++	depends on I2C
++	help
++	  Say Y here to initialize the Oplus BQ2597x-compatible charge pump /
++	  series OVP switch (used on Realme 8 Pro / RMX3081) into PD/QC OVP
++	  bypass mode on probe and resume so native 9 V USB-PD reaches the
++	  primary PM6150 SMB5 charger. Charge-pump switching (reg 0x0f) is
++	  left disabled.
++
+ config FUEL_GAUGE_MM8013
+ 	tristate "Mitsumi MM8013 fuel gauge driver"
+ 	depends on I2C
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index fca729f..8c4e1b2 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -120,6 +120,7 @@ obj-$(CONFIG_CHARGER_SURFACE)	+= surface_charger.o
+ obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_pmi8998_charger.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB5)	+= qcom_smb5_charger.o
++obj-$(CONFIG_CHARGER_BQ2597X_PD_OVP)	+= bq2597x_pd_ovp.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
+ obj-$(CONFIG_BATTERY_SM5714)	+= sm5714-fg.o
+ obj-$(CONFIG_CHARGER_SM5714)	+= sm5714-charger.o
+diff --git a/drivers/power/supply/bq2597x_pd_ovp.c b/drivers/power/supply/bq2597x_pd_ovp.c
+new file mode 100644
+index 0000000..c1a2e3f
+--- /dev/null
++++ b/drivers/power/supply/bq2597x_pd_ovp.c
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Minimal PD/QC OVP bypass init driver for Oplus BQ2597x-compatible
++ * charge pump / series OVP switch (Realme 8 Pro / RMX3081 / 20711).
++ *
++ * Downstream calls bq2597x_hardware_init_pd_qc() before selecting 9 V PD:
++ *   reg 0x06 = 0x46
++ *   reg 0x0e = 0x24
++ * while keeping reg 0x0f untouched so 2:1 charge-pump switching remains off.
++ */
++
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/pm.h>
++
++#define BQ2597X_REG_06		0x06
++#define BQ2597X_REG_0E		0x0e
++#define BQ2597X_REG_0F		0x0f
++
++#define BQ2597X_PDQC_REG_06_VAL	0x46
++#define BQ2597X_PDQC_REG_0E_VAL	0x24
++
++static int bq2597x_pd_ovp_apply(struct i2c_client *client, bool log_unchanged)
++{
++	s32 old_06, old_0e, old_0f, rd_06, rd_0e;
++	int ret;
++
++	old_06 = i2c_smbus_read_byte_data(client, BQ2597X_REG_06);
++	if (old_06 < 0)
++		return old_06;
++
++	old_0e = i2c_smbus_read_byte_data(client, BQ2597X_REG_0E);
++	if (old_0e < 0)
++		return old_0e;
++
++	old_0f = i2c_smbus_read_byte_data(client, BQ2597X_REG_0F);
++	if (old_0f < 0)
++		return old_0f;
++
++	if (old_06 == BQ2597X_PDQC_REG_06_VAL &&
++	    old_0e == BQ2597X_PDQC_REG_0E_VAL) {
++		if (log_unchanged)
++			dev_info(&client->dev,
++				 "PD/QC OVP bypass already armed (0x06=0x%02x 0x0e=0x%02x 0x0f=0x%02x)\n",
++				 old_06, old_0e, old_0f);
++		return 0;
++	}
++
++	ret = i2c_smbus_write_byte_data(client, BQ2597X_REG_06,
++					BQ2597X_PDQC_REG_06_VAL);
++	if (ret)
++		return ret;
++
++	ret = i2c_smbus_write_byte_data(client, BQ2597X_REG_0E,
++					BQ2597X_PDQC_REG_0E_VAL);
++	if (ret)
++		return ret;
++
++	rd_06 = i2c_smbus_read_byte_data(client, BQ2597X_REG_06);
++	rd_0e = i2c_smbus_read_byte_data(client, BQ2597X_REG_0E);
++	if (rd_06 != BQ2597X_PDQC_REG_06_VAL ||
++	    rd_0e != BQ2597X_PDQC_REG_0E_VAL) {
++		dev_err(&client->dev,
++			"PD/QC OVP verify failed (0x06=0x%02x 0x0e=0x%02x)\n",
++			rd_06, rd_0e);
++		return -EIO;
++	}
++
++	dev_info(&client->dev,
++		 "armed PD/QC OVP bypass (0x06: 0x%02x->0x%02x, 0x0e: 0x%02x->0x%02x, 0x0f=0x%02x)\n",
++		 old_06, rd_06, old_0e, rd_0e, old_0f);
++	return 0;
++}
++
++static int bq2597x_pd_ovp_probe(struct i2c_client *client)
++{
++	return bq2597x_pd_ovp_apply(client, true);
++}
++
++static int bq2597x_pd_ovp_resume(struct device *dev)
++{
++	return bq2597x_pd_ovp_apply(to_i2c_client(dev), false);
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(bq2597x_pd_ovp_pm_ops, NULL,
++				bq2597x_pd_ovp_resume);
++
++static const struct i2c_device_id bq2597x_pd_ovp_id[] = {
++	{ "bq2597x-standalone" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, bq2597x_pd_ovp_id);
++
++static const struct of_device_id bq2597x_pd_ovp_of_match[] = {
++	{ .compatible = "oplus,bq2597x-standalone" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, bq2597x_pd_ovp_of_match);
++
++static struct i2c_driver bq2597x_pd_ovp_driver = {
++	.driver = {
++		.name = "bq2597x-pd-ovp",
++		.of_match_table = bq2597x_pd_ovp_of_match,
++		.pm = pm_sleep_ptr(&bq2597x_pd_ovp_pm_ops),
++	},
++	.id_table = bq2597x_pd_ovp_id,
++	.probe = bq2597x_pd_ovp_probe,
++};
++module_i2c_driver(bq2597x_pd_ovp_driver);
++
++MODULE_DESCRIPTION("Oplus BQ2597x PD/QC OVP bypass init driver");
++MODULE_LICENSE("GPL");

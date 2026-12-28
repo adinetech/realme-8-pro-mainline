@@ -19,9 +19,10 @@ For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 | `0010-power-supply-qcom_qg-support-10a-adc-subtype.patch` | Detects PM6150 `QG_ADC_IBAT_10A` (`0x04`) vs `5A` (`0x03`) LSB scaling | Upstreamable to `sm7125-mainline/linux` |
 | `0011-power-supply-qcom_qg-add-dt-ocv-fuel-gauge-sdam-irqs.patch` | Upgrades `qcom_qg` with standard current sign, DT `battery.yaml` OCV/R_int fuel gauge, SDAM persistence, supplier `STATUS`/charge-control forwarding, and QG IRQs | Upstreamable to `sm7125-mainline` / `linux-next` |
 | `0012-dt-bindings-power-supply-add-qcom-pm6150-charger.patch` | Adds `qcom,pm6150-charger.yaml` DT binding schema | Upstreamable with `0013` |
-| `0013-power-supply-add-qcom-pm6150-smb5-charger.patch` | Adds DT-bound in-kernel `qcom_smb5_charger` driver (IRQs, JEITA, `charge_behaviour`, `charge_control_*` AC passthrough) | Upstreamable (`linux-pm` / `sm7125-mainline`) |
+| `0013-power-supply-add-qcom-pm6150-smb5-charger.patch` | Adds DT-bound in-kernel `qcom_smb5_charger` driver (IRQs, JEITA, `pm6150-thermal` die throttling, `tcpm` PD ICL sync, `current_now` 5× fix, `charge_behaviour`, `charge_control_*` AC passthrough) | Upstreamable (`linux-pm` / `sm7125-mainline`) |
 | `0014-arm64-dts-qcom-pm6150-add-charger-usbin-adc-qg-irqs.patch` | Adds `pm6150_smb5`, USBIN ADC5 channels, and QG IRQs to `pm6150.dtsi` | Upstreamable with `0012`–`0013` |
 | `0015-wifi-ath10k-set-pmf-peer-flag-on-wcn3990.patch` | Sets `WMI_TLV_PEER_PMF` on `WCN3990` even when `firmware-5.bin` omits `mfp` bit (fixes WPA3/PMF `ADDBA` `102 ms` TX stalls) | Upstream backport (`ath-next`) |
+| `0016-power-supply-add-bq2597x-pd-ovp-init.patch` | Arms RMX3081 (`20711`) `5-0065` charge-pump / OVP switch in PD/QC bypass mode (`0x06=0x46`, `0x0e=0x24`, `0x0f` untouched) so native 9 V USB-PD passes through to `PM6150` | Device-specific / upstreamable with binding |
 
 *(Former `0001-power-supply-qcom_qg-expose-scope-device.patch` was removed now
 that in-kernel `qcom_qg` owns the single canonical `SCOPE=System` battery PSY.)*

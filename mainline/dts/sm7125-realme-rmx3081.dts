@@ -70,7 +70,7 @@
 		voltage-max-design-microvolt = <4450000>;
 		over-voltage-threshold-microvolt = <4500000>;
 		constant-charge-voltage-max-microvolt = <4400000>;
-		constant-charge-current-max-microamp = <3000000>;
+		constant-charge-current-max-microamp = <6000000>;
 		charge-term-current-microamp = <100000>;
 		factory-internal-resistance-micro-ohms = <95000>;
 		operating-range-celsius = <0 50>;
@@ -478,8 +478,9 @@
 
 		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
 			       PDO_FIXED_USB_COMM |
-			       PDO_FIXED_DATA_SWAP)>;
-		op-sink-microwatt = <15000000>;
+			       PDO_FIXED_DATA_SWAP)
+			     PDO_FIXED(9000, 3000, 0)>;
+		op-sink-microwatt = <27000000>;
 
 		ports {
 			#address-cells = <1>;
@@ -1028,6 +1029,20 @@
 
 &gpi_dma1 {
 	status = "okay";
+};
+
+&i2c5 {
+	clock-frequency = <100000>;
+	status = "okay";
+
+	/*
+	 * Switched-cap charge pump / series OVP switch (20711 variant).
+	 * Armed in PD/QC bypass mode so 9 V USB-PD passes through to PM6150.
+	 */
+	charge-pump@65 {
+		compatible = "oplus,bq2597x-standalone";
+		reg = <0x65>;
+	};
 };
 
 &i2c7 {

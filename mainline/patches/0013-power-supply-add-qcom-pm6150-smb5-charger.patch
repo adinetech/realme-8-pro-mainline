@@ -25,8 +25,8 @@ Signed-off-by: adinetech <adinevikas925@gmail.com>
 ---
  drivers/power/supply/Kconfig             |   11 +
  drivers/power/supply/Makefile            |    1 +
- drivers/power/supply/qcom_smb5_charger.c | 1178 ++++++++++++++++++++++
- 3 files changed, 1190 insertions(+)
+ drivers/power/supply/qcom_smb5_charger.c | 1389 ++++++++++++++++++++++
+ 3 files changed, 1401 insertions(+)
  create mode 100644 drivers/power/supply/qcom_smb5_charger.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
@@ -68,7 +68,7 @@ new file mode 100644
 index 0000000..d441b9c
 --- /dev/null
 +++ b/drivers/power/supply/qcom_smb5_charger.c
-@@ -0,0 +1,1178 @@
+@@ -0,0 +1,1389 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Qualcomm PM6150 / SMB5 Switch-Mode Battery Charger driver
@@ -88,11 +88,14 @@ index 0000000..d441b9c
 +#include <linux/minmax.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
++#include <linux/notifier.h>
 +#include <linux/of.h>
 +#include <linux/platform_device.h>
 +#include <linux/pm_wakeirq.h>
 +#include <linux/power_supply.h>
 +#include <linux/regmap.h>
++#include <linux/string.h>
++#include <linux/thermal.h>
 +#include <linux/workqueue.h>
 +
 +/* Peripheral offsets relative to CHGR base (0x1000) */
@@ -184,12 +187,13 @@ index 0000000..d441b9c
 +#define SMB5_WDOG_TIMER_EN_ON_PLUGIN_BIT	BIT(1)
 +#define SMB5_WDOG_TIMER_EN_BIT			BIT(0)
 +
-+/* SMB5 scaling & hardware limits */
++/* SMB5 scaling & hardware limits (PM6150 uses pm8150b parameter table) */
 +#define SMB5_CURRENT_STEP_UA			50000
 +#define SMB5_ICL_MIN_UA				100000
-+#define SMB5_ICL_MAX_UA				3000000
++#define SMB5_ICL_DEFAULT_UA			3000000
++#define SMB5_ICL_MAX_UA				5000000
 +#define SMB5_FCC_MIN_UA				100000
-+#define SMB5_FCC_MAX_UA				3000000
++#define SMB5_FCC_MAX_UA				6000000
 +#define SMB5_FV_MIN_UV				3600000
 +#define SMB5_FV_MAX_SAFE_UV			4440000
 +#define SMB5_FV_STEP_UV				10000
@@ -204,7 +208,18 @@ index 0000000..d441b9c
 +#define SMB5_TEMP_HOT_DC			500
 +#define SMB5_TEMP_HYST_DC			20
 +
-+#define SMB5_MONITOR_INTERVAL_MS		5000
++/* PM6150 die thermal throttling thresholds (millidegrees C) */
++#define SMB5_DIE_TEMP_WARM_MC			65000
++#define SMB5_DIE_TEMP_HOT1_MC			75000
++#define SMB5_DIE_TEMP_HOT2_MC			85000
++#define SMB5_DIE_TEMP_CRIT_MC			95000
++#define SMB5_DIE_TEMP_HYST_MC			5000
++#define SMB5_DIE_TEMP_CRIT_HYST_MC		7000
++#define SMB5_DIE_FCC_WARM_UA			4000000
++#define SMB5_DIE_FCC_HOT1_UA			3000000
++#define SMB5_DIE_FCC_HOT2_UA			1500000
++
++#define SMB5_MONITOR_INTERVAL_MS		3000
 +
 +enum smb5_hw_charge_status {
 +	SMB5_INHIBIT_CHARGE = 0,
@@ -225,6 +240,14 @@ index 0000000..d441b9c
 +	SMB5_JZ_HOT,
 +};
 +
++enum smb5_die_zone {
++	SMB5_DZ_NORMAL = 0,
++	SMB5_DZ_WARM,
++	SMB5_DZ_HOT1,
++	SMB5_DZ_HOT2,
++	SMB5_DZ_CRIT,
++};
++
 +struct smb5_chip {
 +	struct device *dev;
 +	struct regmap *regmap;
@@ -239,7 +262,9 @@ index 0000000..d441b9c
 +	struct delayed_work monitor_work;
 +	int cable_irq;
 +
++	struct notifier_block psy_nb;
 +	int icl_ua;
++	int pd_icl_ua;
 +	int fcc_ua;
 +	int fv_uv;
 +	int fv_max_uv;
@@ -250,6 +275,9 @@ index 0000000..d441b9c
 +	int temp_warm_dc;
 +	int temp_hot_dc;
 +	enum smb5_jeita_zone jeita_zone;
++
++	struct thermal_zone_device *die_tz;
++	enum smb5_die_zone die_zone;
 +
 +	enum power_supply_charge_behaviour behaviour;
 +	int start_threshold;
@@ -298,6 +326,63 @@ index 0000000..d441b9c
 +
 +	*out = q.val.intval;
 +	return 0;
++}
++
++struct smb5_tcpm_query {
++	struct power_supply *chg_psy;
++	int icl_ua;
++	bool found;
++};
++
++static int smb5_find_tcpm_psy_cb(struct power_supply *psy, void *data)
++{
++	struct smb5_tcpm_query *q = data;
++	union power_supply_propval val;
++
++	if (psy == q->chg_psy || psy->desc->type != POWER_SUPPLY_TYPE_USB ||
++	    !psy->desc->name || !strstarts(psy->desc->name, "tcpm-source-psy"))
++		return 0;
++
++	q->found = true;
++	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_ONLINE, &val) ||
++	    !val.intval)
++		return 1;
++
++	if (power_supply_get_property(psy, POWER_SUPPLY_PROP_USB_TYPE, &val))
++		return 1;
++	if (val.intval != POWER_SUPPLY_USB_TYPE_PD &&
++	    val.intval != POWER_SUPPLY_USB_TYPE_PD_PPS)
++		return 1;
++
++	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val) &&
++	    val.intval >= SMB5_ICL_MIN_UA)
++		q->icl_ua = val.intval;
++	else if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_NOW, &val) &&
++		 val.intval >= SMB5_ICL_MIN_UA)
++		q->icl_ua = val.intval;
++
++	return 1;
++}
++
++static int smb5_read_tcpm_icl(struct smb5_chip *chip)
++{
++	struct smb5_tcpm_query q = {
++		.chg_psy = chip->chg_psy,
++	};
++
++	if (!chip->chg_psy)
++		return 0;
++
++	power_supply_for_each_psy(&q, smb5_find_tcpm_psy_cb);
++	return q.icl_ua;
++}
++
++static int smb5_effective_icl_ua(const struct smb5_chip *chip)
++{
++	if (chip->pd_icl_ua >= SMB5_ICL_MIN_UA)
++		return min(chip->icl_ua, chip->pd_icl_ua);
++
++	return chip->icl_ua;
 +}
 +
 +static bool smb5_is_usb_plugged(struct smb5_chip *chip)
@@ -417,6 +502,63 @@ index 0000000..d441b9c
 +	}
 +}
 +
++static enum smb5_die_zone smb5_classify_die(struct smb5_chip *chip,
++					    int temp_mc)
++{
++	switch (chip->die_zone) {
++	case SMB5_DZ_CRIT:
++		if (temp_mc > SMB5_DIE_TEMP_CRIT_MC - SMB5_DIE_TEMP_CRIT_HYST_MC)
++			return SMB5_DZ_CRIT;
++		break;
++	case SMB5_DZ_HOT2:
++		if (temp_mc >= SMB5_DIE_TEMP_CRIT_MC)
++			return SMB5_DZ_CRIT;
++		if (temp_mc > SMB5_DIE_TEMP_HOT2_MC - SMB5_DIE_TEMP_HYST_MC)
++			return SMB5_DZ_HOT2;
++		break;
++	case SMB5_DZ_HOT1:
++		if (temp_mc >= SMB5_DIE_TEMP_HOT2_MC)
++			return SMB5_DZ_HOT2;
++		if (temp_mc > SMB5_DIE_TEMP_HOT1_MC - SMB5_DIE_TEMP_HYST_MC)
++			return SMB5_DZ_HOT1;
++		break;
++	case SMB5_DZ_WARM:
++		if (temp_mc >= SMB5_DIE_TEMP_HOT1_MC)
++			return SMB5_DZ_HOT1;
++		if (temp_mc > SMB5_DIE_TEMP_WARM_MC - SMB5_DIE_TEMP_HYST_MC)
++			return SMB5_DZ_WARM;
++		break;
++	default:
++		break;
++	}
++
++	if (temp_mc >= SMB5_DIE_TEMP_CRIT_MC)
++		return SMB5_DZ_CRIT;
++	if (temp_mc >= SMB5_DIE_TEMP_HOT2_MC)
++		return SMB5_DZ_HOT2;
++	if (temp_mc >= SMB5_DIE_TEMP_HOT1_MC)
++		return SMB5_DZ_HOT1;
++	if (temp_mc >= SMB5_DIE_TEMP_WARM_MC)
++		return SMB5_DZ_WARM;
++	return SMB5_DZ_NORMAL;
++}
++
++static int smb5_die_fcc_ua(struct smb5_chip *chip, enum smb5_die_zone z)
++{
++	switch (z) {
++	case SMB5_DZ_WARM:
++		return min(chip->fcc_ua, SMB5_DIE_FCC_WARM_UA);
++	case SMB5_DZ_HOT1:
++		return min(chip->fcc_ua, SMB5_DIE_FCC_HOT1_UA);
++	case SMB5_DZ_HOT2:
++		return min(chip->fcc_ua, SMB5_DIE_FCC_HOT2_UA);
++	case SMB5_DZ_CRIT:
++		return -1;
++	default:
++		return chip->fcc_ua;
++	}
++}
++
 +static bool smb5_needs_reapply(struct smb5_chip *chip)
 +{
 +	unsigned int v;
@@ -441,20 +583,26 @@ index 0000000..d441b9c
 + */
 +static int smb5_apply_policy_locked(struct smb5_chip *chip)
 +{
-+	int target_fcc_ua;
++	int target_fcc_ua, die_fcc_ua;
 +	bool want_usbin_suspend = false;
 +	bool want_chg_enable = true;
 +	int ret;
 +
 +	target_fcc_ua = smb5_zone_fcc_ua(chip, chip->jeita_zone);
-+	if (target_fcc_ua < 0) {
-+		/* Hot cell: inhibit cell charging while keeping VBUS powering SoC */
++	die_fcc_ua = smb5_die_fcc_ua(chip, chip->die_zone);
++	if (target_fcc_ua < 0 || die_fcc_ua < 0) {
++		/* Hot cell or PMIC die: inhibit cell charging while VBUS powers SoC */
 +		want_chg_enable = false;
 +	} else {
++		target_fcc_ua = min(target_fcc_ua, die_fcc_ua);
 +		ret = smb5_write_fcc(chip, target_fcc_ua);
 +		if (ret)
 +			return ret;
 +	}
++
++	ret = smb5_write_icl(chip, smb5_effective_icl_ua(chip));
++	if (ret)
++		return ret;
 +
 +	if (chip->behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE) {
 +		want_usbin_suspend = true;
@@ -500,7 +648,7 @@ index 0000000..d441b9c
 +	if (ret)
 +		return ret;
 +
-+	ret = smb5_write_icl(chip, chip->icl_ua);
++	ret = smb5_write_icl(chip, smb5_effective_icl_ua(chip));
 +	if (ret)
 +		return ret;
 +
@@ -549,8 +697,9 @@ index 0000000..d441b9c
 +static void smb5_update_supervision_locked(struct smb5_chip *chip,
 +					   bool *changed)
 +{
-+	int temp_dc, cap = -1;
++	int temp_dc, die_mc, pd_icl_ua, cap = -1;
 +	enum smb5_jeita_zone next_zone;
++	enum smb5_die_zone next_die;
 +	bool next_inhibit = chip->threshold_inhibit;
 +
 +	if (!smb5_read_battery_prop(chip, POWER_SUPPLY_PROP_TEMP, &temp_dc)) {
@@ -563,6 +712,34 @@ index 0000000..d441b9c
 +			chip->jeita_zone = next_zone;
 +			*changed = true;
 +		}
++	}
++
++	if (!chip->die_tz) {
++		struct thermal_zone_device *tz;
++
++		tz = thermal_zone_get_zone_by_name("pm6150-thermal");
++		if (!IS_ERR(tz))
++			chip->die_tz = tz;
++	}
++	if (chip->die_tz && !thermal_zone_get_temp(chip->die_tz, &die_mc)) {
++		next_die = smb5_classify_die(chip, die_mc);
++		if (next_die != chip->die_zone) {
++			dev_info(chip->dev,
++				 "PMIC die zone %d -> %d (die=%d.%d C, cap=%d mA)\n",
++				 chip->die_zone, next_die,
++				 die_mc / 1000, abs(die_mc % 1000) / 100,
++				 smb5_die_fcc_ua(chip, next_die) / 1000);
++			chip->die_zone = next_die;
++			*changed = true;
++		}
++	}
++
++	pd_icl_ua = smb5_read_tcpm_icl(chip);
++	if (pd_icl_ua != chip->pd_icl_ua) {
++		dev_info(chip->dev, "PD ICL limit %d -> %d mA\n",
++			 chip->pd_icl_ua / 1000, pd_icl_ua / 1000);
++		chip->pd_icl_ua = pd_icl_ua;
++		*changed = true;
 +	}
 +
 +	if (chip->end_threshold < 100 &&
@@ -610,8 +787,9 @@ index 0000000..d441b9c
 +			smb5_apply_policy_locked(chip);
 +		}
 +	} else {
-+		if (chip->threshold_inhibit) {
++		if (chip->threshold_inhibit || chip->pd_icl_ua) {
 +			chip->threshold_inhibit = false;
++			chip->pd_icl_ua = 0;
 +			changed = true;
 +		}
 +		/* Ensure USBIN suspend does not linger after cable removal */
@@ -746,11 +924,15 @@ index 0000000..d441b9c
 +	if (ret)
 +		return ret;
 +
-+	if (st7 & SMB5_BAT_TEMP_TOO_HOT_BIT || chip->jeita_zone == SMB5_JZ_HOT)
++	if (st7 & SMB5_BAT_TEMP_TOO_HOT_BIT ||
++	    chip->jeita_zone == SMB5_JZ_HOT ||
++	    chip->die_zone == SMB5_DZ_CRIT)
 +		*val = POWER_SUPPLY_HEALTH_OVERHEAT;
 +	else if (st7 & SMB5_BAT_TEMP_TOO_COLD_BIT || chip->jeita_zone == SMB5_JZ_COLD)
 +		*val = POWER_SUPPLY_HEALTH_COLD;
-+	else if (st7 & SMB5_BAT_TEMP_HOT_SOFT_BIT || chip->jeita_zone == SMB5_JZ_WARM)
++	else if (st7 & SMB5_BAT_TEMP_HOT_SOFT_BIT ||
++		 chip->jeita_zone == SMB5_JZ_WARM ||
++		 chip->die_zone != SMB5_DZ_NORMAL)
 +		*val = POWER_SUPPLY_HEALTH_WARM;
 +	else if (st7 & SMB5_BAT_TEMP_COLD_SOFT_BIT || chip->jeita_zone == SMB5_JZ_COOL)
 +		*val = POWER_SUPPLY_HEALTH_COOL;
@@ -803,9 +985,10 @@ index 0000000..d441b9c
 +		}
 +		ret = iio_read_channel_processed(chip->usbin_i_chan,
 +						 &val->intval);
-+		if (!ret)
-+			val->intval *= SMB5_USBIN_I_BUCK_MULT;
-+		return ret;
++		if (ret < 0)
++			return ret;
++		val->intval *= SMB5_USBIN_I_BUCK_MULT;
++		return 0;
 +	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 +		ret = regmap_read(chip->regmap, chip->base + SMB5_ICL_STATUS,
 +				  &raw);
@@ -860,7 +1043,7 @@ index 0000000..d441b9c
 +			break;
 +		}
 +		chip->icl_ua = val->intval;
-+		ret = smb5_write_icl(chip, chip->icl_ua);
++		ret = smb5_write_icl(chip, smb5_effective_icl_ua(chip));
 +		break;
 +	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
 +		if (val->intval < SMB5_FCC_MIN_UA ||
@@ -982,6 +1165,7 @@ index 0000000..d441b9c
 +		smb5_apply_hw_config_locked(chip);
 +	} else {
 +		chip->threshold_inhibit = false;
++		chip->pd_icl_ua = 0;
 +		if (chip->behaviour != POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE)
 +			smb5_set_usbin_suspended(chip, false);
 +	}
@@ -1019,6 +1203,25 @@ index 0000000..d441b9c
 +		     SMB5_BARK_BITE_WDOG_PET_BIT);
 +	power_supply_changed(chip->chg_psy);
 +	return IRQ_HANDLED;
++}
++
++static int smb5_psy_notifier_cb(struct notifier_block *nb,
++				unsigned long evt, void *ptr)
++{
++	struct smb5_chip *chip = container_of(nb, struct smb5_chip, psy_nb);
++	struct power_supply *psy = ptr;
++
++	if (evt == PSY_EVENT_PROP_CHANGED && psy && psy != chip->chg_psy &&
++	    psy->desc && psy->desc->name &&
++	    strstarts(psy->desc->name, "tcpm-source-psy"))
++		mod_delayed_work(system_wq, &chip->monitor_work, 0);
++
++	return NOTIFY_OK;
++}
++
++static void smb5_unregister_psy_notifier(void *data)
++{
++	power_supply_unreg_notifier(data);
 +}
 +
 +static int smb5_init_irq(struct platform_device *pdev, struct smb5_chip *chip,
@@ -1103,7 +1306,7 @@ index 0000000..d441b9c
 +	}
 +
 +	/* Conservative defaults before reading DT battery profile */
-+	chip->icl_ua = 2000000;
++	chip->icl_ua = SMB5_ICL_DEFAULT_UA;
 +	chip->fcc_ua = 2000000;
 +	chip->fcc_max_ua = SMB5_FCC_MAX_UA;
 +	chip->fv_uv = 4400000;
@@ -1137,7 +1340,7 @@ index 0000000..d441b9c
 +						 SMB5_FCC_MIN_UA,
 +						 SMB5_FCC_MAX_UA);
 +			chip->fcc_ua = chip->fcc_max_ua;
-+			chip->icl_ua = chip->fcc_max_ua;
++			chip->icl_ua = min(chip->fcc_max_ua, SMB5_ICL_DEFAULT_UA);
 +		}
 +		if (chip->batt_info->constant_charge_voltage_max_uv > 0) {
 +			chip->fv_max_uv = clamp(chip->batt_info->constant_charge_voltage_max_uv,
@@ -1199,8 +1402,16 @@ index 0000000..d441b9c
 +			dev_warn(chip->dev, "Failed to set wake IRQ: %d\n", ret);
 +	}
 +
-+	platform_set_drvdata(pdev, chip);
++	chip->psy_nb.notifier_call = smb5_psy_notifier_cb;
++	ret = power_supply_reg_notifier(&chip->psy_nb);
++	if (ret)
++		return ret;
++	ret = devm_add_action_or_reset(chip->dev, smb5_unregister_psy_notifier,
++				       &chip->psy_nb);
++	if (ret)
++		return ret;
 +
++	platform_set_drvdata(pdev, chip);
 +	if (smb5_is_usb_plugged(chip)) {
 +		mutex_lock(&chip->lock);
 +		smb5_update_supervision_locked(chip, &dummy);
@@ -1249,4 +1460,3 @@ index 0000000..d441b9c
 +MODULE_LICENSE("GPL");
 -- 
 2.54.1
-
