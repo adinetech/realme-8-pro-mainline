@@ -1,0 +1,905 @@
+#!/usr/bin/env python3
+"""
+RMX3081 (Realme 8 Pro) SuperVOOC / SuperDart / VOOC Userspace Daemon.
+
+Drives the on-board RT5125 VOOC MCU (i2c-5 @ 0x0e, tlmm 33/115/116,
+pm6150_gpios 2/5/6) and SC8541 2:1 direct charge pump (i2c-5 @ 0x65) for
+proprietary Realme/OPPO 50 W / 65 W SuperDart / SuperVOOC bricks without
+interfering with USB RNDIS data or USB-PD / PPS charging.
+
+Strict coexistence gates:
+  - Only engages when pm6150-charger is online as DCP (never SDP/CDP PC USB)
+    AND tcpm is NOT in USB-PD / PD-PPS mode AND rmx3081-pps-chg is idle.
+  - Non-VOOC plain 5 V DCP bricks fail handshake within 10 s, immediately
+    restore normal USB D+/D- + PM6150 3 A ICL, and latch until unplug.
+  - Always restores switch1=0, chargerid_switch=0, RT5125 sleep, SC8541
+    bypass, and PM6150 auto on unplug, completion, thermal exit, or signal.
+"""
+
+import ctypes
+import fcntl
+import json
+import os
+import signal
+import time
+
+PM_DIR = "/sys/class/power_supply/pm6150-charger"
+QG_DIR = "/sys/class/power_supply/qcom_qg"
+TCPM_DIR = "/sys/class/power_supply/tcpm-source-psy-c440000.spmi:pmic@0:typec@1500"
+PPS_STATE_PATH = "/run/rmx3081-pps-charge.json"
+
+CFG_PATH = "/etc/rmx3081/vooc-charge.json"
+STATE_PATH = "/run/rmx3081-vooc-charge.json"
+LOG_PATH = "/var/log/rmx3081-vooc-charge.log"
+
+I2C_DEV = "/dev/i2c-5"
+CP_ADDR = 0x65
+RT_ADDR = 0x0E
+
+PMIC_GPIOCHIP = "/dev/gpiochip0"  # c440000.spmi:pmic@0:gpio@c000
+TLMM_GPIOCHIP = "/dev/gpiochip2"  # 3500000.pinctrl
+
+# 0-indexed line offsets (DT pm6150_gpios 2/5/6 -> offsets 1/4/5)
+LINE_CHARGERID_SW = 1
+LINE_SWITCH1 = 4
+LINE_SWITCH1_CTR1 = 5
+LINE_RESET = 33
+LINE_CLOCK = 115
+LINE_DATA = 116
+
+SVOOC_ADAPTER_IDS = {0x11, 0x12, 0x14, 0x21, 0x31, 0x32, 0x33, 0x35, 0x36, 0x61, 0x63, 0x64, 0x66, 0x69, 0x6E}
+VOOC_ADAPTER_IDS = {0x00, 0x13, 0x19, 0x29, 0x34, 0x41, 0x46, 0x49, 0x4E}
+
+# RT5125 7-bit level codes -> nominal IBAT (mA)
+LEVEL_TO_MA = {1: 2000, 2: 3000, 3: 4000, 4: 5000, 5: 6000, 6: 7000, 7: 8000, 8: 9000, 9: 10000}
+
+DEFAULT_CFG = {
+    "enabled": True,
+    "max_level": 9,
+    "soc_exit": 90,
+    "soc_resume": 85,
+    "vbat_hard_mv": 4620,
+    "tbat_step1_c": 38.5,
+    "tbat_step1_resume_c": 37.5,
+    "tbat_step2_c": 39.5,
+    "tbat_step2_resume_c": 38.5,
+    "tbat_step3_c": 42.0,
+    "tbat_step3_resume_c": 41.0,
+    "tbat_exit_c": 44.0,
+    "tbat_resume_c": 42.0,
+    "tdie_warn_c": 70.0,
+    "tdie_hot_c": 76.0,
+    "tdie_exit_c": 82.0,
+    "handshake_timeout_s": 10.0,
+    "wdt_enable": True,
+    "poll_idle_s": 2.0,
+}
+
+# Linux GPIO v2 ioctl constants
+GPIO_V2_GET_LINE_IOCTL = 0xC250B407
+GPIO_V2_LINE_GET_VALUES_IOCTL = 0xC010B40E
+GPIO_V2_LINE_SET_VALUES_IOCTL = 0xC010B40F
+GPIO_V2_LINE_FLAG_INPUT = 1 << 2
+GPIO_V2_LINE_FLAG_OUTPUT = 1 << 3
+GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN = 1 << 9
+
+I2C_SLAVE_FORCE = 0x0706
+I2C_RDWR = 0x0707
+I2C_SMBUS = 0x0720
+I2C_SMBUS_READ = 1
+I2C_SMBUS_WRITE = 0
+I2C_SMBUS_BYTE_DATA = 2
+
+
+class _GpioV2LineAttr(ctypes.Structure):
+    _fields_ = [("id", ctypes.c_uint32), ("padding", ctypes.c_uint32), ("values", ctypes.c_uint64)]
+
+
+class _GpioV2LineConfigAttr(ctypes.Structure):
+    _fields_ = [("attr", _GpioV2LineAttr), ("mask", ctypes.c_uint64)]
+
+
+class _GpioV2LineConfig(ctypes.Structure):
+    _fields_ = [
+        ("flags", ctypes.c_uint64),
+        ("num_attrs", ctypes.c_uint32),
+        ("padding", ctypes.c_uint32 * 5),
+        ("attrs", _GpioV2LineConfigAttr * 10),
+    ]
+
+
+class _GpioV2LineRequest(ctypes.Structure):
+    _fields_ = [
+        ("offsets", ctypes.c_uint32 * 64),
+        ("consumer", ctypes.c_char * 32),
+        ("config", _GpioV2LineConfig),
+        ("num_lines", ctypes.c_uint32),
+        ("event_buffer_size", ctypes.c_uint32),
+        ("padding", ctypes.c_uint32 * 5),
+        ("fd", ctypes.c_int32),
+    ]
+
+
+class _GpioV2LineValues(ctypes.Structure):
+    _fields_ = [("bits", ctypes.c_uint64), ("mask", ctypes.c_uint64)]
+
+
+class _I2cMsg(ctypes.Structure):
+    _fields_ = [
+        ("addr", ctypes.c_uint16),
+        ("flags", ctypes.c_uint16),
+        ("len", ctypes.c_uint16),
+        ("buf", ctypes.POINTER(ctypes.c_uint8)),
+    ]
+
+
+class _I2cRdwr(ctypes.Structure):
+    _fields_ = [("msgs", ctypes.POINTER(_I2cMsg)), ("nmsgs", ctypes.c_uint32)]
+
+
+class _SmbusData(ctypes.Union):
+    _fields_ = [("byte", ctypes.c_uint8), ("block", ctypes.c_uint8 * 34)]
+
+
+class _SmbusIoctl(ctypes.Structure):
+    _fields_ = [
+        ("read_write", ctypes.c_uint8),
+        ("command", ctypes.c_uint8),
+        ("size", ctypes.c_uint32),
+        ("data", ctypes.POINTER(_SmbusData)),
+    ]
+
+
+def rd_sys(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def rd_int(path, default=0):
+    try:
+        return int(rd_sys(path))
+    except (ValueError, TypeError):
+        return default
+
+
+def wr_sys(path, val):
+    with open(path, "w") as f:
+        f.write(str(val))
+
+
+def log_msg(msg):
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] {msg}\n"
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        with open(LOG_PATH, "a") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
+def load_cfg():
+    cfg = dict(DEFAULT_CFG)
+    if not os.path.exists(CFG_PATH):
+        try:
+            os.makedirs(os.path.dirname(CFG_PATH), exist_ok=True)
+            with open(CFG_PATH, "w") as f:
+                json.dump(cfg, f, indent=2)
+                f.write("\n")
+        except OSError:
+            pass
+        return cfg, 0.0
+    try:
+        mtime = os.path.getmtime(CFG_PATH)
+        with open(CFG_PATH) as f:
+            user_cfg = json.load(f)
+        if isinstance(user_cfg, dict):
+            cfg.update(user_cfg)
+        return cfg, mtime
+    except Exception:
+        return cfg, 0.0
+
+
+def write_state(state):
+    tmp = STATE_PATH + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(state, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, STATE_PATH)
+    except OSError:
+        pass
+
+
+def req_gpio(chip_path, offset, is_output, init_val=0, bias=0):
+    cfd = os.open(chip_path, os.O_RDWR)
+    try:
+        req = _GpioV2LineRequest()
+        req.offsets[0] = offset
+        req.consumer = b"rmx3081-vooc-chg"
+        req.num_lines = 1
+        req.config.flags = (GPIO_V2_LINE_FLAG_OUTPUT if is_output else GPIO_V2_LINE_FLAG_INPUT) | bias
+        if is_output:
+            req.config.num_attrs = 1
+            req.config.attrs[0].attr.id = 2  # OUTPUT_VALUES
+            req.config.attrs[0].attr.values = 1 if init_val else 0
+            req.config.attrs[0].mask = 1
+        fcntl.ioctl(cfd, GPIO_V2_GET_LINE_IOCTL, req)
+        return req.fd
+    finally:
+        os.close(cfd)
+
+
+def gpio_set(fd, val):
+    fcntl.ioctl(fd, GPIO_V2_LINE_SET_VALUES_IOCTL, _GpioV2LineValues(1 if val else 0, 1))
+
+
+def gpio_get(fd):
+    lv = _GpioV2LineValues(0, 1)
+    fcntl.ioctl(fd, GPIO_V2_LINE_GET_VALUES_IOCTL, lv)
+    return int(lv.bits & 1)
+
+
+def is_usb_pd_active():
+    if rd_int(TCPM_DIR + "/online") > 0:
+        utype = rd_sys(TCPM_DIR + "/usb_type")
+        if "[PD]" in utype or "[PD_PPS]" in utype or "[PD_SPR_AVS]" in utype or "[PD_PPS_SPR_AVS]" in utype:
+            return True
+    try:
+        with open(PPS_STATE_PATH) as f:
+            st = json.load(f)
+        if st.get("mode") == "active" or st.get("has_pps"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def is_dcp_wall_brick():
+    if rd_int(PM_DIR + "/online") != 1:
+        return False
+    utype = rd_sys(PM_DIR + "/usb_type")
+    return "[DCP]" in utype
+
+
+class VoocHardware:
+    def __init__(self):
+        self.i2c_fd = os.open(I2C_DEV, os.O_RDWR)
+        self.cid_sw = -1
+        self.sw1 = -1
+        self.sw1_c = -1
+        self.rst = -1
+        self.clk = -1
+        self.data = -1
+
+    def acquire_gpios(self):
+        if self.cid_sw >= 0:
+            return
+        self.cid_sw = req_gpio(PMIC_GPIOCHIP, LINE_CHARGERID_SW, True, 0)
+        self.sw1 = req_gpio(PMIC_GPIOCHIP, LINE_SWITCH1, True, 0)
+        self.sw1_c = req_gpio(PMIC_GPIOCHIP, LINE_SWITCH1_CTR1, True, 0)
+        self.rst = req_gpio(TLMM_GPIOCHIP, LINE_RESET, True, 0)
+        self.clk = req_gpio(TLMM_GPIOCHIP, LINE_CLOCK, True, 1)
+        self.data = req_gpio(TLMM_GPIOCHIP, LINE_DATA, False, bias=GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN)
+
+    def release_gpios(self):
+        for attr in ("cid_sw", "sw1", "sw1_c", "rst", "clk", "data"):
+            fd = getattr(self, attr)
+            if fd >= 0:
+                if attr in ("cid_sw", "sw1", "sw1_c", "rst"):
+                    try:
+                        gpio_set(fd, 0)
+                    except OSError:
+                        pass
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                setattr(self, attr, -1)
+
+    def close(self):
+        self.release_gpios()
+        if self.i2c_fd >= 0:
+            os.close(self.i2c_fd)
+            self.i2c_fd = -1
+
+    def set_data_out(self, val):
+        if self.data >= 0:
+            os.close(self.data)
+        self.data = req_gpio(TLMM_GPIOCHIP, LINE_DATA, True, val)
+
+    def set_data_in(self):
+        if self.data >= 0:
+            os.close(self.data)
+        self.data = req_gpio(TLMM_GPIOCHIP, LINE_DATA, False, bias=GPIO_V2_LINE_FLAG_BIAS_PULL_DOWN)
+
+    def read_7bits(self):
+        val = 0
+        for i in range(7):
+            gpio_set(self.clk, 0)
+            time.sleep(0.001)
+            gpio_set(self.clk, 1)
+            time.sleep(0.019)
+            val |= gpio_get(self.data) << (6 - i)
+        return val
+
+    def send_reply(self, ret_info, raw_7bit=False, dev_type=0):
+        time.sleep(0.002)
+        self.set_data_out(0)
+        if raw_7bit:
+            for i in range(7):
+                gpio_set(self.data, (ret_info >> (6 - i)) & 1)
+                gpio_set(self.clk, 0)
+                time.sleep(0.001)
+                gpio_set(self.clk, 1)
+                time.sleep(0.019)
+        else:
+            for i in range(1, 7):
+                gpio_set(self.data, (ret_info >> (6 - i)) & 1)
+                gpio_set(self.clk, 0)
+                time.sleep(0.001)
+                gpio_set(self.clk, 1)
+                time.sleep(0.019)
+            gpio_set(self.data, dev_type & 1)
+            gpio_set(self.clk, 0)
+            time.sleep(0.001)
+            gpio_set(self.clk, 1)
+            time.sleep(0.019)
+        self.set_data_in()
+        gpio_set(self.clk, 0)
+        time.sleep(0.010)
+        gpio_set(self.clk, 1)
+        time.sleep(0.002)
+
+    def wake_mcu_and_switch(self, reset_brick=True):
+        self.acquire_gpios()
+        if reset_brick:
+            try:
+                wr_sys(PM_DIR + "/input_current_limit", "500000")
+                wr_sys(PM_DIR + "/charge_behaviour", "force-discharge")
+            except OSError:
+                pass
+            gpio_set(self.cid_sw, 1)
+            time.sleep(0.8)
+        else:
+            gpio_set(self.cid_sw, 1)
+
+        gpio_set(self.clk, 1)
+        gpio_set(self.sw1, 0)
+        gpio_set(self.rst, 1)
+        time.sleep(0.005)
+        gpio_set(self.rst, 0)
+        time.sleep(0.010)
+        gpio_set(self.rst, 1)
+        time.sleep(0.005)
+        gpio_set(self.sw1, 1)
+        gpio_set(self.sw1_c, 0)
+
+        try:
+            wr_sys(PM_DIR + "/charge_behaviour", "auto")
+            wr_sys(PM_DIR + "/input_current_limit", "1200000")
+        except OSError:
+            pass
+
+    def sleep_mcu_and_restore_usb(self):
+        if self.cid_sw >= 0:
+            try:
+                gpio_set(self.cid_sw, 0)
+                gpio_set(self.sw1, 0)
+                gpio_set(self.sw1_c, 0)
+                gpio_set(self.rst, 0)
+            except OSError:
+                pass
+        self.release_gpios()
+
+    # SC8541 (0x65) helpers
+    def cp_w8(self, reg, val):
+        fcntl.ioctl(self.i2c_fd, I2C_SLAVE_FORCE, CP_ADDR)
+        d = _SmbusData(byte=val & 0xFF)
+        fcntl.ioctl(self.i2c_fd, I2C_SMBUS, _SmbusIoctl(I2C_SMBUS_WRITE, reg, I2C_SMBUS_BYTE_DATA, ctypes.pointer(d)))
+
+    def cp_r8(self, reg):
+        fcntl.ioctl(self.i2c_fd, I2C_SLAVE_FORCE, CP_ADDR)
+        d = _SmbusData()
+        fcntl.ioctl(self.i2c_fd, I2C_SMBUS, _SmbusIoctl(I2C_SMBUS_READ, reg, I2C_SMBUS_BYTE_DATA, ctypes.pointer(d)))
+        return d.byte
+
+    def cp_r16be(self, reg):
+        return (self.cp_r8(reg) << 8) | self.cp_r8(reg + 1)
+
+    def cp_init_svooc(self, wdt_enable=True):
+        reg10 = 0x70 if wdt_enable else 0x74  # BIT2=0 enables 5s HW watchdog
+        cfg = [
+            (0x00, 0x78),  # BATOVP 4.70 V
+            (0x01, 0xC6),
+            (0x02, 0xDA),
+            (0x03, 0xD1),
+            (0x04, 0xA8),
+            (0x05, 0x48),
+            (0x06, 0x5A),  # VBUS_OVP 11.5 V
+            (0x07, 0xDA),
+            (0x08, 0x13),  # BUSOCP 5.75 A
+            (0x09, 0x9C),
+            (0x0A, 0x6C),  # TSBUS_FLT_DIS | TSBAT_FLT_DIS, TDIE_OTP active
+            (0x0B, 0xC8),
+            (0x0C, 0x66),
+            (0x0D, 0x66),
+            (0x0E, 0x48),  # VAC1/2 OVP 12.0 V
+            (0x0F, 0x02),  # 2:1 mode, CHG_EN=0 until VBUS >= 7.6 V
+            (0x10, reg10),
+            (0x11, 0x6F),
+            (0x12, 0x30),
+            (0x23, 0x80),  # ADC_EN
+            (0x24, 0x00),
+        ]
+        for r, v in cfg:
+            self.cp_w8(r, v)
+        for r in range(0x18, 0x1D):
+            self.cp_r8(r)
+
+    def cp_init_vooc_1to1(self, wdt_enable=True):
+        reg10 = 0x70 if wdt_enable else 0x74
+        cfg = [
+            (0x0F, 0x0A),  # 1:1 bypass mode
+            (0x00, 0x78), (0x01, 0xC6), (0x02, 0xDA), (0x03, 0xD1), (0x04, 0xA8),
+            (0x05, 0x48), (0x06, 0x64), (0x07, 0xE4), (0x08, 0x17), (0x09, 0x94),
+            (0x0A, 0x6C), (0x0B, 0xC8), (0x0C, 0x66), (0x0D, 0x66), (0x0E, 0x48),
+            (0x10, reg10), (0x11, 0x6F), (0x12, 0x30), (0x23, 0x80), (0x24, 0x00),
+        ]
+        for r, v in cfg:
+            self.cp_w8(r, v)
+
+    def cp_kick_wdt(self, wdt_enable=True):
+        if wdt_enable:
+            try:
+                self.cp_w8(0x10, 0x70)
+            except OSError:
+                pass
+
+    def cp_arm_2to1(self):
+        self.cp_w8(0x0F, 0x12)
+
+    def cp_arm_1to1(self):
+        self.cp_w8(0x0F, 0x1A)
+
+    def cp_restore_safe(self):
+        try:
+            self.cp_w8(0x0F, 0x02)
+            self.cp_w8(0x06, 0x46)
+            self.cp_w8(0x0E, 0x24)
+            self.cp_w8(0x0A, 0x60)
+            self.cp_w8(0x10, 0x74)
+        except OSError:
+            pass
+
+    def cp_read_tdie_ibus(self):
+        try:
+            return {
+                "reg0f": self.cp_r8(0x0F),
+                "ibus_ma": self.cp_r16be(0x25),
+                "vbus_mv": self.cp_r16be(0x27),
+                "tdie_c": round(self.cp_r16be(0x37) * 0.5, 1),
+            }
+        except OSError:
+            return {"reg0f": 0, "ibus_ma": 0, "vbus_mv": 0, "tdie_c": 0.0}
+
+    # RT5125 (0x0e) helpers
+    def rt_write_temp_soc(self, temp_dc, soc):
+        for reg, val in ((0x06, temp_dc), (0x08, soc)):
+            buf = (ctypes.c_uint8 * 3)(reg, val & 0xFF, (val >> 8) & 0xFF)
+            msg = _I2cMsg(RT_ADDR, 0, 3, buf)
+            try:
+                fcntl.ioctl(self.i2c_fd, I2C_RDWR, _I2cRdwr(ctypes.pointer(msg), 1))
+            except OSError:
+                pass
+
+
+def main():
+    running = True
+
+    def _stop(signum, _frame):
+        nonlocal running
+        log_msg(f"Signal {signum} received, shutting down cleanly.")
+        running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    hw = VoocHardware()
+    cfg, cfg_mtime = load_cfg()
+
+    mode = "idle"  # idle | handshake | active | cv_handoff | thermal_hold | non_vooc | disabled
+    thermal_tier = 0  # 0=max(9), 1=7(8A), 2=5(6A), 3=3(4A)
+    non_vooc_latched = False
+    cv_done_latched = False
+    thermal_hold = False
+    vooc_retries = 0
+    pm_inhibited_by_us = False
+    pm_icl_lowered_by_us = False
+    mcu_awake = False
+
+    def stop_vooc(reason, new_mode="idle"):
+        nonlocal mode, mcu_awake, pm_inhibited_by_us, pm_icl_lowered_by_us
+        if mcu_awake:
+            hw.sleep_mcu_and_restore_usb()
+            mcu_awake = False
+        hw.cp_restore_safe()
+        if pm_inhibited_by_us:
+            try:
+                wr_sys(PM_DIR + "/charge_behaviour", "auto")
+            except OSError:
+                pass
+            pm_inhibited_by_us = False
+        if pm_icl_lowered_by_us:
+            try:
+                wr_sys(PM_DIR + "/input_current_limit", "3000000")
+            except OSError:
+                pass
+            pm_icl_lowered_by_us = False
+        if mode in ("handshake", "active"):
+            log_msg(f"SuperVOOC stopped ({reason}) -> restored USB D+/D- + PM6150 auto")
+        mode = new_mode
+
+    def compute_level(tbat_c, tdie_c):
+        nonlocal thermal_tier
+        if tbat_c >= cfg["tbat_step3_c"] or tdie_c >= cfg["tdie_hot_c"]:
+            thermal_tier = max(thermal_tier, 3)
+        elif tbat_c >= cfg["tbat_step2_c"] or tdie_c >= cfg["tdie_warn_c"]:
+            thermal_tier = max(thermal_tier, 2)
+        elif tbat_c >= cfg["tbat_step1_c"]:
+            thermal_tier = max(thermal_tier, 1)
+
+        if thermal_tier == 3 and tbat_c <= cfg["tbat_step3_resume_c"] and tdie_c <= cfg["tdie_hot_c"] - 4.0:
+            thermal_tier = 2
+        if thermal_tier == 2 and tbat_c <= cfg["tbat_step2_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 4.0:
+            thermal_tier = 1
+        if thermal_tier == 1 and tbat_c <= cfg["tbat_step1_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 6.0:
+            thermal_tier = 0
+
+        tier_lvl = [int(cfg["max_level"]), 7, 5, 3][thermal_tier]
+        return max(1, min(int(cfg["max_level"]), tier_lvl))
+
+    def soc_temp_reply_byte(soc, tbat_c):
+        sr = 0 if soc <= 50 else (1 if soc <= 75 else (2 if soc <= 85 else 3))
+        if tbat_c < 5.0:
+            tr = 0
+        elif tbat_c < 12.0:
+            tr = 1
+        elif tbat_c < 16.0:
+            tr = 2
+        elif tbat_c < 25.0:
+            tr = 3
+        else:
+            tr = 4
+        return (sr << 4) | tr
+
+    log_msg("rmx3081-vooc-chg started")
+    try:
+        while running:
+            try:
+                if os.path.exists(CFG_PATH):
+                    m = os.path.getmtime(CFG_PATH)
+                    if m != cfg_mtime:
+                        cfg, cfg_mtime = load_cfg()
+                        log_msg(f"Config reloaded: enabled={cfg['enabled']} max_level={cfg['max_level']}")
+            except OSError:
+                pass
+
+            pm_on = rd_int(PM_DIR + "/online")
+            soc = rd_int(QG_DIR + "/capacity")
+            vbat_mv = rd_int(QG_DIR + "/voltage_now") // 1000
+            ibat_ma = rd_int(QG_DIR + "/current_now") // 1000
+            tbat_dc = rd_int(QG_DIR + "/temp")
+            tbat_c = round(tbat_dc / 10.0, 1)
+
+            end_thresh = rd_int(QG_DIR + "/charge_control_end_threshold", 100)
+            if end_thresh < 20 or end_thresh > 100:
+                end_thresh = 100
+            start_thresh = rd_int(QG_DIR + "/charge_control_start_threshold", max(end_thresh - 5, 15))
+            if start_thresh < 10 or start_thresh >= end_thresh:
+                start_thresh = max(end_thresh - 5, 10)
+            eff_soc_exit = min(int(cfg["soc_exit"]), end_thresh)
+            eff_soc_resume = min(int(cfg["soc_resume"]), start_thresh, max(eff_soc_exit - 2, 10))
+
+            # Unplugged -> reset all latches cleanly
+            if pm_on == 0:
+                if mcu_awake or pm_inhibited_by_us or pm_icl_lowered_by_us:
+                    stop_vooc("unplugged", "idle")
+                non_vooc_latched = False
+                cv_done_latched = False
+                thermal_hold = False
+                thermal_tier = 0
+                vooc_retries = 0
+                mode = "idle"
+                write_state({
+                    "ts": int(time.time()),
+                    "mode": mode,
+                    "enabled": bool(cfg["enabled"]),
+                    "plugged": False,
+                    "soc": soc,
+                    "vbat_mv": vbat_mv,
+                    "ibat_ma": ibat_ma,
+                    "pbat_w": round(vbat_mv * ibat_ma / 1e6, 2),
+                    "tbat_c": tbat_c,
+                })
+                time.sleep(float(cfg["poll_idle_s"]))
+                continue
+
+            if not cfg["enabled"]:
+                stop_vooc("disabled", "disabled")
+                write_state({
+                    "ts": int(time.time()),
+                    "mode": "disabled",
+                    "enabled": False,
+                    "plugged": True,
+                    "soc": soc,
+                    "vbat_mv": vbat_mv,
+                    "ibat_ma": ibat_ma,
+                    "pbat_w": round(vbat_mv * ibat_ma / 1e6, 2),
+                    "tbat_c": tbat_c,
+                })
+                time.sleep(float(cfg["poll_idle_s"]))
+                continue
+
+            # Coexistence gate: NEVER interfere with USB-PD, PPS, or PC USB (SDP/CDP)
+            if is_usb_pd_active() or not is_dcp_wall_brick():
+                if mcu_awake:
+                    stop_vooc("usb_pd_or_non_dcp", "idle")
+                mode = "idle"
+                write_state({
+                    "ts": int(time.time()),
+                    "mode": mode,
+                    "enabled": True,
+                    "plugged": True,
+                    "reason": "pd_or_non_dcp",
+                    "soc": soc,
+                    "vbat_mv": vbat_mv,
+                    "ibat_ma": ibat_ma,
+                    "pbat_w": round(vbat_mv * ibat_ma / 1e6, 2),
+                    "tbat_c": tbat_c,
+                })
+                time.sleep(float(cfg["poll_idle_s"]))
+                continue
+
+            if cv_done_latched and soc <= eff_soc_resume:
+                cv_done_latched = False
+            if thermal_hold and tbat_c <= float(cfg["tbat_resume_c"]):
+                thermal_hold = False
+
+            if non_vooc_latched or cv_done_latched or thermal_hold or soc >= eff_soc_exit or tbat_c >= float(cfg["tbat_exit_c"]):
+                if cv_done_latched or soc >= eff_soc_exit:
+                    mode = "cv_handoff"
+                elif thermal_hold or tbat_c >= float(cfg["tbat_exit_c"]):
+                    mode = "thermal_hold"
+                else:
+                    mode = "non_vooc"
+                write_state({
+                    "ts": int(time.time()),
+                    "mode": mode,
+                    "enabled": True,
+                    "plugged": True,
+                    "soc": soc,
+                    "vbat_mv": vbat_mv,
+                    "ibat_ma": ibat_ma,
+                    "pbat_w": round(vbat_mv * ibat_ma / 1e6, 2),
+                    "tbat_c": tbat_c,
+                })
+                time.sleep(float(cfg["poll_idle_s"]))
+                continue
+
+            # Start SuperVOOC / VOOC session on DCP wall brick
+            mode = "handshake"
+            log_msg(f"DCP wall brick detected (SOC={soc}%, Tbat={tbat_c}C) -> probing RT5125 SuperVOOC")
+            pm_icl_lowered_by_us = True
+            hw.wake_mcu_and_switch(reset_brick=True)
+            mcu_awake = True
+
+            t_start = time.monotonic()
+            last_pkt_t = t_start
+            last_arm_t = t_start
+            last_tel_t = t_start
+            last_log_t = 0.0
+            fast_present = False
+            expect_adapter = False
+            expect_fw_ver = False
+            expect_adapter_fw = False
+            adapter_id = None
+            is_svooc = False
+            cp_armed = False
+
+            while running:
+                now = time.monotonic()
+
+                if rd_int(PM_DIR + "/online") == 0:
+                    stop_vooc("unplugged_mid_session", "idle")
+                    break
+
+                # Handshake / watchdog timeouts
+                if not fast_present and (now - t_start) >= float(cfg["handshake_timeout_s"]):
+                    non_vooc_latched = True
+                    stop_vooc("no_vooc_brick_timeout", "non_vooc")
+                    break
+                if fast_present and (now - last_pkt_t) >= 20.0:
+                    vooc_retries += 1
+                    if vooc_retries >= 3:
+                        non_vooc_latched = True
+                    stop_vooc("mcu_watchdog_timeout", "non_vooc" if non_vooc_latched else "idle")
+                    break
+
+                # Fast check (150 ms) while waiting for VBUS >= 7.6 V to arm SC8541 2:1
+                if is_svooc and not cp_armed and (now - last_arm_t) >= 0.15:
+                    last_arm_t = now
+                    vbus_mv = rd_int(PM_DIR + "/voltage_now") // 1000
+                    if vbus_mv >= 7600:
+                        hw.cp_arm_2to1()
+                        cp_armed = True
+                        vooc_retries = 0
+                        mode = "active"
+                        log_msg(f"VBUS={vbus_mv}mV -> armed SC8541 2:1 (0x0f=0x12)!")
+
+                # Periodic safety + live config reload + SC8541 WDT kick (1.0 s while active)
+                if (now - last_tel_t) >= 1.0:
+                    last_tel_t = now
+                    try:
+                        if os.path.exists(CFG_PATH):
+                            m = os.path.getmtime(CFG_PATH)
+                            if m != cfg_mtime:
+                                cfg, cfg_mtime = load_cfg()
+                                log_msg(f"Config reloaded: enabled={cfg['enabled']} max_level={cfg['max_level']}")
+                    except OSError:
+                        pass
+                    if not cfg["enabled"]:
+                        stop_vooc("disabled_mid_session", "disabled")
+                        break
+
+                    if cp_armed:
+                        vbus_mv = rd_int(PM_DIR + "/voltage_now") // 1000
+                        vbat_mv = rd_int(QG_DIR + "/voltage_now") // 1000
+                        ibat_ma = rd_int(QG_DIR + "/current_now") // 1000
+                        soc = rd_int(QG_DIR + "/capacity")
+                        tbat_dc = rd_int(QG_DIR + "/temp")
+                        tbat_c = round(tbat_dc / 10.0, 1)
+
+                        hw.cp_kick_wdt(bool(cfg["wdt_enable"]))
+                        tel = hw.cp_read_tdie_ibus()
+                        tdie_c = tel["tdie_c"]
+                        pbat_w = round(vbat_mv * ibat_ma / 1e6, 2)
+
+                        if vbat_mv >= int(cfg["vbat_hard_mv"]):
+                            cv_done_latched = True
+                            stop_vooc(f"vbat_hard={vbat_mv}mV", "cv_handoff")
+                            break
+                        if soc >= eff_soc_exit:
+                            cv_done_latched = True
+                            stop_vooc(f"soc_exit={soc}% (limit={eff_soc_exit}%)", "cv_handoff")
+                            break
+                        if tbat_c >= float(cfg["tbat_exit_c"]) or tdie_c >= float(cfg["tdie_exit_c"]):
+                            thermal_hold = True
+                            stop_vooc(f"thermal Tbat={tbat_c}C TDIE={tdie_c}C", "thermal_hold")
+                            break
+
+                        lvl = compute_level(tbat_c, tdie_c)
+                        write_state({
+                            "ts": int(time.time()),
+                            "mode": "active",
+                            "enabled": True,
+                            "plugged": True,
+                            "protocol": "SVOOC" if is_svooc else "VOOC",
+                            "adapter_id": f"0x{adapter_id:02x}" if adapter_id is not None else None,
+                            "thermal_tier": thermal_tier,
+                            "target_level": lvl,
+                            "target_ma": LEVEL_TO_MA.get(lvl, 0),
+                            "vbus_mv": tel["vbus_mv"] or vbus_mv,
+                            "ibus_ma": tel["ibus_ma"],
+                            "vbat_mv": vbat_mv,
+                            "ibat_ma": ibat_ma,
+                            "pbat_w": pbat_w,
+                            "tdie_c": tdie_c,
+                            "tbat_c": tbat_c,
+                            "soc": soc,
+                        })
+                        if (now - last_log_t) >= 10.0:
+                            last_log_t = now
+                            log_msg(
+                                f"ACTIVE adapter=0x{adapter_id:02x} lvl={lvl}({LEVEL_TO_MA.get(lvl)}mA) "
+                                f"VBUS={tel['vbus_mv'] or vbus_mv}mV IBUS={tel['ibus_ma']}mA "
+                                f"VBAT={vbat_mv}mV IBAT={ibat_ma}mA Pbat={pbat_w}W "
+                                f"TDIE={tdie_c}C Tbat={tbat_c}C SOC={soc}%"
+                            )
+
+                # Poll RT5125 DATA (tlmm 116) for rising edge
+                if gpio_get(hw.data) != 1:
+                    time.sleep(0.002)
+                    continue
+                time.sleep(0.002)
+                if gpio_get(hw.data) != 1:
+                    continue
+
+                pkt = hw.read_7bits()
+                last_pkt_t = time.monotonic()
+                raw_7bit = False
+                ret_info = 0x02
+
+                if expect_adapter:
+                    expect_adapter = False
+                    adapter_id = pkt
+                    if pkt in SVOOC_ADAPTER_IDS:
+                        is_svooc = True
+                        hw.cp_init_svooc(bool(cfg["wdt_enable"]))
+                        log_msg(f"SVOOC adapter detected (id=0x{pkt:02x}) -> SC8541 2:1 initialized")
+                    elif pkt in VOOC_ADAPTER_IDS:
+                        is_svooc = False
+                        hw.cp_init_vooc_1to1(bool(cfg["wdt_enable"]))
+                        hw.cp_arm_1to1()
+                        cp_armed = True
+                        mode = "active"
+                        log_msg(f"VOOC 1:1 adapter detected (id=0x{pkt:02x}) -> SC8541 1:1 armed")
+                    else:
+                        log_msg(f"Unknown VOOC adapter id=0x{pkt:02x}")
+                elif expect_fw_ver:
+                    expect_fw_ver = False
+                    expect_adapter_fw = True
+                    ret_info = 0x01  # MCU firmware already valid, do not update
+                elif expect_adapter_fw:
+                    expect_adapter_fw = False
+                    ret_info = 0x01  # Adapter firmware already valid
+                elif pkt == 0x52:  # VOOC_NOTIFY_FAST_PRESENT
+                    fast_present = True
+                    tbat_dc = rd_int(QG_DIR + "/temp")
+                    soc = rd_int(QG_DIR + "/capacity")
+                    hw.rt_write_temp_soc(tbat_dc, soc)
+                    try:
+                        wr_sys(PM_DIR + "/input_current_limit", "1200000")
+                    except OSError:
+                        pass
+                    log_msg(f"RT5125 FAST_PRESENT (0x52): SOC={soc}% Tbat={tbat_dc/10.0:.1f}C")
+                elif pkt == 0x5E:  # VOOC_NOTIFY_ADAPTER_MODEL_FACTORY
+                    expect_adapter = True
+                elif pkt == 0x56:  # VOOC_NOTIFY_FIRMWARE_UPDATE
+                    expect_fw_ver = True
+                elif pkt == 0x53:  # Initial SOC/temp range query (7-bit raw reply)
+                    soc = rd_int(QG_DIR + "/capacity")
+                    tbat_c = round(rd_int(QG_DIR + "/temp") / 10.0, 1)
+                    ret_info = soc_temp_reply_byte(soc, tbat_c)
+                    raw_7bit = True
+                elif pkt == 0x58:  # VOOC_NOTIFY_ALLOW_READING_IIC
+                    tbat_dc = rd_int(QG_DIR + "/temp")
+                    soc = rd_int(QG_DIR + "/capacity")
+                    hw.rt_write_temp_soc(tbat_dc, soc)
+                    if not pm_inhibited_by_us:
+                        try:
+                            wr_sys(PM_DIR + "/charge_behaviour", "inhibit-charge")
+                            pm_inhibited_by_us = True
+                        except OSError:
+                            pass
+                    tel = hw.cp_read_tdie_ibus()
+                    ret_info = compute_level(round(tbat_dc / 10.0, 1), tel["tdie_c"])
+                elif pkt in (0x54, 0x59, 0x5A, 0x5C, 0x5D):
+                    hw.send_reply(0x02)
+                    if pkt == 0x5A:
+                        cv_done_latched = True
+                        stop_vooc("mcu_normal_full_0x5a", "cv_handoff")
+                    elif pkt in (0x5C, 0x5D):
+                        thermal_hold = True
+                        stop_vooc(f"mcu_temp_over_0x{pkt:02x}", "thermal_hold")
+                    else:
+                        vooc_retries += 1
+                        if vooc_retries >= 3:
+                            non_vooc_latched = True
+                        stop_vooc(f"mcu_exit_0x{pkt:02x}", "non_vooc" if non_vooc_latched else "idle")
+                        if not non_vooc_latched:
+                            time.sleep(5.0)
+                    break
+
+                hw.send_reply(ret_info, raw_7bit=raw_7bit)
+    finally:
+        stop_vooc("daemon_exit", "idle")
+        hw.close()
+        log_msg("rmx3081-vooc-chg exited cleanly")
+
+
+if __name__ == "__main__":
+    main()

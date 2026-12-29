@@ -78,6 +78,8 @@ CORE_BINS=(
     rmx3081-batt-guard
     rmx3081-pps-chg
     rmx3081-pps-ctl
+    rmx3081-vooc-chg
+    rmx3081-vooc-ctl
     rmx3081-rev-guard
     rmx3081-rev-ctl
     rmx3081-pwrbtn-blank
@@ -91,6 +93,7 @@ CORE_SERVICES=(
     rmx3081-audio.service
     rmx3081-batt-guard.service
     rmx3081-pps-chg.service
+    rmx3081-vooc-chg.service
     rmx3081-rev-guard.service
     rmx3081-pwrbtn.service
     rmx3081-ntp.service
@@ -148,7 +151,7 @@ run install -m 0644 "${REPO_DIR}/configs/logind/10-rmx3081.conf" \
     "${ROOT}/etc/systemd/logind.conf.d/10-rmx3081.conf"
 
 # Preserve existing user-tuned JSON configs if present
-for cfg in pps-charge.json rev-charge.json; do
+for cfg in pps-charge.json vooc-charge.json rev-charge.json; do
     dst="${ROOT}/etc/rmx3081/${cfg}"
     if [ -f "$dst" ]; then
         echo "    keeping existing ${dst}"
@@ -200,7 +203,7 @@ if [ "$ENABLE_SERVICES" -eq 1 ]; then
         fi
         # Start/restart background daemons safely
         for svc in rmx3081-mods.service rmx3081-audio.service rmx3081-batt-guard.service \
-                   rmx3081-pps-chg.service rmx3081-rev-guard.service rmx3081-pwrbtn.service; do
+                   rmx3081-pps-chg.service rmx3081-vooc-chg.service rmx3081-rev-guard.service rmx3081-pwrbtn.service; do
             run systemctl restart "$svc" || true
         done
         if [ "$WITH_OLED" -eq 1 ]; then
@@ -214,5 +217,6 @@ fi
 echo ""
 echo "==> Done! Useful CLI commands:"
 echo "    rmx3081-pps-ctl status   # 40-48 W USB-PD PPS direct charge-pump status"
+echo "    rmx3081-vooc-ctl status  # Realme SuperVOOC / SuperDart (RT5125 + SC8541) status"
 echo "    rmx3081-rev-ctl status   # 15 W reverse USB-C powerbank status"
 echo "    rmx3081-cam-snap         # HI846 8MP ultrawide RAW capture"

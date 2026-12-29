@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "max_level": 9,
+  "soc_exit": 90,
+  "soc_resume": 85,
+  "vbat_hard_mv": 4620,
+  "tbat_step1_c": 38.5,
+  "tbat_step1_resume_c": 37.5,
+  "tbat_step2_c": 39.5,
+  "tbat_step2_resume_c": 38.5,
+  "tbat_step3_c": 42.0,
+  "tbat_step3_resume_c": 41.0,
+  "tbat_exit_c": 44.0,
+  "tbat_resume_c": 42.0,
+  "tdie_warn_c": 70.0,
+  "tdie_hot_c": 76.0,
+  "tdie_exit_c": 82.0,
+  "handshake_timeout_s": 10.0,
+  "wdt_enable": true,
+  "poll_idle_s": 2.0
+}

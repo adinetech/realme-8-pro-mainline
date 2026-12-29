@@ -50,6 +50,8 @@ PY_FILES=(
   tools/rmx3081-oled-dash
   tools/rmx3081-pps-chg
   tools/rmx3081-pps-ctl
+  tools/rmx3081-vooc-chg
+  tools/rmx3081-vooc-ctl
   tools/rmx3081-pwrbtn-blank
   tools/rmx3081-rev-ctl
   tools/rmx3081-rev-guard

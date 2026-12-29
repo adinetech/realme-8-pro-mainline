@@ -1,0 +1,15 @@
+[Unit]
+Description=RMX3081 RT5125 + SC8541 SuperVOOC / SuperDart Fast-Charge Daemon
+After=local-fs.target systemd-udev-settle.service rmx3081-pps-chg.service
+ConditionPathExists=/dev/i2c-5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/rmx3081-vooc-chg
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
