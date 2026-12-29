@@ -1038,11 +1038,13 @@
 	status = "okay";
 
 	/*
-	 * Switched-cap charge pump / series OVP switch (20711 variant).
-	 * Armed in PD/QC bypass mode so 9 V USB-PD passes through to PM6150.
+	 * Southchip SC8541 switched-capacitor 2:1 / 1:1 charge pump (20711).
+	 * Probes in safe PD/QC OVP pass-through mode so 9 V USB-PD reaches
+	 * PM6150, and exposes /sys/class/power_supply/sc8541-charger/ for
+	 * 2:1 PPS / SuperVOOC direct charging and OTG bypass.
 	 */
 	charge-pump@65 {
-		compatible = "oplus,bq2597x-standalone";
+		compatible = "southchip,sc8541";
 		reg = <0x65>;
 	};
 };

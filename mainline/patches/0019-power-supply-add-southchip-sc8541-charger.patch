@@ -1,0 +1,811 @@
+From: Adine Vikash <hello@adinetech.com>
+Subject: [PATCH] power: supply: add Southchip SC8541 charge pump charger driver
+
+Add a power_supply driver for the Southchip SC8541 I2C switched-capacitor
+2:1 / 1:1 direct charge pump charger IC (used on Realme 8 Pro / RMX3081
+at i2c5 @ 0x65).
+
+The driver:
+- Initializes SC8541 in safe PD/QC input OVP pass-through mode on probe,
+  resume, remove, and shutdown so native 9 V USB-PD passes cleanly to the
+  primary PM6150 SMB5 charger.
+- Exposes live 16-bit ADC telemetry (VBUS, IBUS, VOUT, VBAT, TDIE) and
+  hardware status/health via /sys/class/power_supply/sc8541-charger/.
+- Provides mutex-protected mode switching (bypass, 2to1_init, 2to1, 1to1,
+  otg_bypass) and a userspace-kicked 5-second hardware watchdog for
+  USB-PD PPS, SuperVOOC/SuperDart, and reverse USB-C OTG bypass.
+
+Signed-off-by: Adine Vikash <hello@adinetech.com>
+---
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1271,6 +1271,19 @@
+ 	  status, current/voltage limits, software JEITA supervision, and
+ 	  charge control thresholds via the power supply class.
+ 
++config CHARGER_SC8541
++	tristate "Southchip SC8541 switched-capacitor charge pump driver"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Say Y here to enable support for the Southchip SC8541 I2C
++	  switched-capacitor 2:1 / 1:1 direct charge pump charger IC.
++	  Exposes live ADC telemetry (VBUS, IBUS, VOUT, VBAT, TDIE) and
++	  mode control (bypass, 2to1, 1to1, otg_bypass) via power_supply.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called sc8541_charger.
++
+ config FUEL_GAUGE_MM8013
+ 	tristate "Mitsumi MM8013 fuel gauge driver"
+ 	depends on I2C
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -139,6 +139,7 @@
+ obj-$(CONFIG_BATTERY_UG3105)	+= ug3105_battery.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB2)	+= qcom_smbx.o
+ obj-$(CONFIG_CHARGER_QCOM_SMB5)	+= qcom_smb5_charger.o
++obj-$(CONFIG_CHARGER_SC8541)	+= sc8541_charger.o
+ obj-$(CONFIG_BATTERY_QCOM_QG)	+= qcom_qg.o
+ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
+ obj-$(CONFIG_MACSMC_POWER)	+= macsmc-power.o
+--- /dev/null
++++ b/drivers/power/supply/sc8541_charger.c
+@@ -0,0 +1,757 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Southchip SC8541 switched-capacitor 2:1 / 1:1 direct charge pump driver.
++ *
++ * Supports:
++ *  - Safe PD/QC input OVP pass-through mode (default on probe & shutdown)
++ *  - 2:1 direct charge pump mode (USB-PD PPS / SuperVOOC up to 5.75 A input)
++ *  - 1:1 direct bypass charging mode
++ *  - Reverse OTG OVP FET bypass mode (EN_OTG | ACDRV2)
++ *  - Live 16-bit ADC telemetry (VBUS, IBUS, VOUT, VBAT, TDIE) via power_supply
++ *  - Hardware 5-second watchdog, BATOVP, VBUS_OVP, VAC_OVP, BUSOCP, TDIE_OTP
++ *
++ * Copyright (C) 2026 Adine Vikash <hello@adinetech.com>
++ */
++
++#include <linux/bits.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/pm.h>
++#include <linux/power_supply.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/sysfs.h>
++
++#define SC8541_REG_BAT_OVP		0x00
++#define SC8541_REG_BAT_OVP_ALM		0x01
++#define SC8541_REG_BAT_OCP		0x02
++#define SC8541_REG_BAT_OCP_ALM		0x03
++#define SC8541_REG_BAT_UCP_ALM		0x04
++#define SC8541_REG_AC1_PROT		0x05
++#define SC8541_REG_BUS_OVP		0x06
++#define SC8541_REG_BUS_OVP_ALM		0x07
++#define SC8541_REG_BUS_OCP		0x08
++#define SC8541_REG_BUS_OCP_ALM		0x09
++#define SC8541_REG_TEMP_CTRL		0x0a
++#define SC8541_REG_TDIE_ALM		0x0b
++#define SC8541_REG_TSBUS_FLT		0x0c
++#define SC8541_REG_TSBAT_FLT		0x0d
++#define SC8541_REG_VAC_CTRL		0x0e
++#define SC8541_REG_CHG_CTRL		0x0f
++#define SC8541_REG_CTRL2		0x10
++#define SC8541_REG_CTRL3		0x11
++#define SC8541_REG_CTRL4		0x12
++#define SC8541_REG_STAT3		0x15
++#define SC8541_REG_STAT4		0x16
++#define SC8541_REG_STAT5		0x17
++#define SC8541_REG_FLAG1		0x18
++#define SC8541_REG_FLAG5		0x1c
++#define SC8541_REG_DEVICE_ID		0x22
++#define SC8541_REG_ADC_CTRL1		0x23
++#define SC8541_REG_ADC_CTRL2		0x24
++#define SC8541_REG_IBUS_ADC_MSB		0x25
++#define SC8541_REG_VBUS_ADC_MSB		0x27
++#define SC8541_REG_VOUT_ADC_MSB		0x2d
++#define SC8541_REG_VBAT_ADC_MSB		0x2f
++#define SC8541_REG_TDIE_ADC_MSB		0x37
++#define SC8541_REG_MAX			0x39
++
++/* SC8541_REG_CHG_CTRL (0x0f) bits */
++#define SC8541_CHG_CTRL_ACDRV2_EN	BIT(1)
++#define SC8541_CHG_CTRL_BYPASS_MODE	BIT(3)
++#define SC8541_CHG_CTRL_CHG_EN		BIT(4)
++#define SC8541_CHG_CTRL_EN_OTG		BIT(5)
++
++/* SC8541_REG_CTRL2 (0x10) watchdog values */
++#define SC8541_CTRL2_WDT_5S		0x70	/* BIT2=0 enables 5s HW WDT */
++#define SC8541_CTRL2_WDT_DIS		0x74	/* BIT2=1 disables WDT */
++#define SC8541_CTRL2_OTG		0x94
++
++/* SC8541_REG_ADC_CTRL1 (0x23) */
++#define SC8541_ADC_EN			BIT(7)
++
++/* Safe PD/QC pass-through register values */
++#define SC8541_PDQC_BUS_OVP		0x46	/* ~10.5 V pass-through */
++#define SC8541_PDQC_VAC_CTRL		0x24
++#define SC8541_PDQC_TEMP_CTRL		0x60
++
++/* Default DT-overridable protection limits (for reporting) */
++#define SC8541_DEFAULT_VBUS_OVP_UV	11500000
++#define SC8541_DEFAULT_VAC_OVP_UV	12000000
++#define SC8541_DEFAULT_BAT_OVP_UV	4700000
++#define SC8541_DEFAULT_BUS_OCP_UA	5750000
++
++enum sc8541_mode {
++	SC8541_MODE_BYPASS = 0,
++	SC8541_MODE_2TO1_INIT,
++	SC8541_MODE_2TO1,
++	SC8541_MODE_1TO1,
++	SC8541_MODE_OTG_BYPASS,
++};
++
++struct sc8541_dev {
++	struct device *dev;
++	struct regmap *regmap;
++	struct power_supply *psy;
++	struct mutex lock;
++
++	enum sc8541_mode mode;
++	bool wdt_enable;
++	u8 device_id;
++
++	u32 vbus_ovp_uv;
++	u32 vac_ovp_uv;
++	u32 bat_ovp_uv;
++	u32 bus_ocp_ua;
++};
++
++struct sc8541_reg_val {
++	u8 reg;
++	u8 val;
++};
++
++static const struct sc8541_reg_val sc8541_2to1_init_seq[] = {
++	{ SC8541_REG_CHG_CTRL,    0x02 }, /* 2:1 mode, CHG_EN=0 */
++	{ SC8541_REG_BAT_OVP,     0x78 }, /* BATOVP 4.70 V */
++	{ SC8541_REG_BAT_OVP_ALM, 0xc6 },
++	{ SC8541_REG_BAT_OCP,     0xda }, /* BATOCP_DIS=1 (guarded by BUSOCP) */
++	{ SC8541_REG_BAT_OCP_ALM, 0xd1 },
++	{ SC8541_REG_BAT_UCP_ALM, 0xa8 },
++	{ SC8541_REG_AC1_PROT,    0x48 },
++	{ SC8541_REG_BUS_OVP,     0x5a }, /* VBUS_OVP 11.5 V */
++	{ SC8541_REG_BUS_OVP_ALM, 0xda },
++	{ SC8541_REG_BUS_OCP,     0x13 }, /* BUSOCP 5.75 A */
++	{ SC8541_REG_BUS_OCP_ALM, 0x9c },
++	{ SC8541_REG_TEMP_CTRL,   0x6c }, /* TSBUS/TSBAT dis, TDIE_OTP active */
++	{ SC8541_REG_TDIE_ALM,    0xc8 },
++	{ SC8541_REG_TSBUS_FLT,   0x66 },
++	{ SC8541_REG_TSBAT_FLT,   0x66 },
++	{ SC8541_REG_VAC_CTRL,    0x48 }, /* VAC1/2 OVP 12.0 V */
++	{ SC8541_REG_CTRL3,       0x6f },
++	{ SC8541_REG_CTRL4,       0x30 },
++	{ SC8541_REG_ADC_CTRL1,   SC8541_ADC_EN },
++	{ SC8541_REG_ADC_CTRL2,   0x00 },
++};
++
++static const struct sc8541_reg_val sc8541_1to1_init_seq[] = {
++	{ SC8541_REG_CHG_CTRL,    0x0a }, /* 1:1 bypass mode, CHG_EN=0 */
++	{ SC8541_REG_BAT_OVP,     0x78 },
++	{ SC8541_REG_BAT_OVP_ALM, 0xc6 },
++	{ SC8541_REG_BAT_OCP,     0xda },
++	{ SC8541_REG_BAT_OCP_ALM, 0xd1 },
++	{ SC8541_REG_BAT_UCP_ALM, 0xa8 },
++	{ SC8541_REG_AC1_PROT,    0x48 },
++	{ SC8541_REG_BUS_OVP,     0x64 },
++	{ SC8541_REG_BUS_OVP_ALM, 0xe4 },
++	{ SC8541_REG_BUS_OCP,     0x17 },
++	{ SC8541_REG_BUS_OCP_ALM, 0x94 },
++	{ SC8541_REG_TEMP_CTRL,   0x6c },
++	{ SC8541_REG_TDIE_ALM,    0xc8 },
++	{ SC8541_REG_TSBUS_FLT,   0x66 },
++	{ SC8541_REG_TSBAT_FLT,   0x66 },
++	{ SC8541_REG_VAC_CTRL,    0x48 },
++	{ SC8541_REG_CTRL3,       0x6f },
++	{ SC8541_REG_CTRL4,       0x30 },
++	{ SC8541_REG_ADC_CTRL1,   SC8541_ADC_EN },
++	{ SC8541_REG_ADC_CTRL2,   0x00 },
++};
++
++static const struct regmap_config sc8541_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = SC8541_REG_MAX,
++	.cache_type = REGCACHE_NONE,
++};
++
++static int sc8541_read_adc16(struct sc8541_dev *sc, u8 reg_msb, u16 *val)
++{
++	unsigned int msb, lsb;
++	int ret;
++
++	ret = regmap_read(sc->regmap, reg_msb, &msb);
++	if (ret)
++		return ret;
++
++	ret = regmap_read(sc->regmap, reg_msb + 1, &lsb);
++	if (ret)
++		return ret;
++
++	*val = ((msb & 0xff) << 8) | (lsb & 0xff);
++	return 0;
++}
++
++static void sc8541_clear_flags_locked(struct sc8541_dev *sc)
++{
++	unsigned int tmp;
++	u8 reg;
++
++	for (reg = SC8541_REG_FLAG1; reg <= SC8541_REG_FLAG5; reg++)
++		regmap_read(sc->regmap, reg, &tmp);
++}
++
++static int sc8541_write_seq_locked(struct sc8541_dev *sc,
++				   const struct sc8541_reg_val *seq, size_t len)
++{
++	size_t i;
++	int ret;
++
++	for (i = 0; i < len; i++) {
++		ret = regmap_write(sc->regmap, seq[i].reg, seq[i].val);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++static int sc8541_apply_bypass_locked(struct sc8541_dev *sc)
++{
++	int ret;
++
++	ret = regmap_write(sc->regmap, SC8541_REG_CHG_CTRL,
++			   SC8541_CHG_CTRL_ACDRV2_EN);
++	if (ret)
++		return ret;
++	ret = regmap_write(sc->regmap, SC8541_REG_BUS_OVP, SC8541_PDQC_BUS_OVP);
++	if (ret)
++		return ret;
++	ret = regmap_write(sc->regmap, SC8541_REG_VAC_CTRL, SC8541_PDQC_VAC_CTRL);
++	if (ret)
++		return ret;
++	ret = regmap_write(sc->regmap, SC8541_REG_TEMP_CTRL, SC8541_PDQC_TEMP_CTRL);
++	if (ret)
++		return ret;
++	ret = regmap_write(sc->regmap, SC8541_REG_CTRL2, SC8541_CTRL2_WDT_DIS);
++	if (ret)
++		return ret;
++	ret = regmap_write(sc->regmap, SC8541_REG_ADC_CTRL1, SC8541_ADC_EN);
++	if (ret)
++		return ret;
++	ret = regmap_write(sc->regmap, SC8541_REG_ADC_CTRL2, 0x00);
++	if (ret)
++		return ret;
++
++	sc->mode = SC8541_MODE_BYPASS;
++	return 0;
++}
++
++static int sc8541_apply_2to1_init_locked(struct sc8541_dev *sc)
++{
++	int ret;
++
++	ret = sc8541_write_seq_locked(sc, sc8541_2to1_init_seq,
++				      ARRAY_SIZE(sc8541_2to1_init_seq));
++	if (ret)
++		return ret;
++
++	ret = regmap_write(sc->regmap, SC8541_REG_CTRL2,
++			   sc->wdt_enable ? SC8541_CTRL2_WDT_5S : SC8541_CTRL2_WDT_DIS);
++	if (ret)
++		return ret;
++
++	sc8541_clear_flags_locked(sc);
++	sc->mode = SC8541_MODE_2TO1_INIT;
++	return 0;
++}
++
++static int sc8541_apply_2to1_locked(struct sc8541_dev *sc)
++{
++	int ret;
++
++	if (sc->mode != SC8541_MODE_2TO1_INIT && sc->mode != SC8541_MODE_2TO1) {
++		ret = sc8541_apply_2to1_init_locked(sc);
++		if (ret)
++			return ret;
++	} else if (sc->wdt_enable) {
++		ret = regmap_write(sc->regmap, SC8541_REG_CTRL2,
++				   SC8541_CTRL2_WDT_5S);
++		if (ret)
++			return ret;
++	}
++
++	ret = regmap_write(sc->regmap, SC8541_REG_CHG_CTRL,
++			   SC8541_CHG_CTRL_CHG_EN | SC8541_CHG_CTRL_ACDRV2_EN);
++	if (ret)
++		return ret;
++
++	sc->mode = SC8541_MODE_2TO1;
++	return 0;
++}
++
++static int sc8541_apply_1to1_locked(struct sc8541_dev *sc)
++{
++	int ret;
++
++	ret = sc8541_write_seq_locked(sc, sc8541_1to1_init_seq,
++				      ARRAY_SIZE(sc8541_1to1_init_seq));
++	if (ret)
++		return ret;
++
++	ret = regmap_write(sc->regmap, SC8541_REG_CTRL2,
++			   sc->wdt_enable ? SC8541_CTRL2_WDT_5S : SC8541_CTRL2_WDT_DIS);
++	if (ret)
++		return ret;
++
++	sc8541_clear_flags_locked(sc);
++
++	ret = regmap_write(sc->regmap, SC8541_REG_CHG_CTRL,
++			   SC8541_CHG_CTRL_CHG_EN | SC8541_CHG_CTRL_BYPASS_MODE |
++			   SC8541_CHG_CTRL_ACDRV2_EN);
++	if (ret)
++		return ret;
++
++	sc->mode = SC8541_MODE_1TO1;
++	return 0;
++}
++
++static int sc8541_apply_otg_bypass_locked(struct sc8541_dev *sc)
++{
++	int ret;
++
++	ret = regmap_write(sc->regmap, SC8541_REG_CTRL2, SC8541_CTRL2_OTG);
++	if (ret)
++		return ret;
++	ret = regmap_write(sc->regmap, SC8541_REG_CHG_CTRL,
++			   SC8541_CHG_CTRL_EN_OTG);
++	if (ret)
++		return ret;
++	ret = regmap_write(sc->regmap, SC8541_REG_CHG_CTRL,
++			   SC8541_CHG_CTRL_EN_OTG | SC8541_CHG_CTRL_ACDRV2_EN);
++	if (ret)
++		return ret;
++
++	sc->mode = SC8541_MODE_OTG_BYPASS;
++	return 0;
++}
++
++static int sc8541_set_mode_locked(struct sc8541_dev *sc, enum sc8541_mode mode)
++{
++	switch (mode) {
++	case SC8541_MODE_BYPASS:
++		return sc8541_apply_bypass_locked(sc);
++	case SC8541_MODE_2TO1_INIT:
++		return sc8541_apply_2to1_init_locked(sc);
++	case SC8541_MODE_2TO1:
++		return sc8541_apply_2to1_locked(sc);
++	case SC8541_MODE_1TO1:
++		return sc8541_apply_1to1_locked(sc);
++	case SC8541_MODE_OTG_BYPASS:
++		return sc8541_apply_otg_bypass_locked(sc);
++	default:
++		return -EINVAL;
++	}
++}
++
++static int sc8541_get_property(struct power_supply *psy,
++			       enum power_supply_property psp,
++			       union power_supply_propval *val)
++{
++	struct sc8541_dev *sc = power_supply_get_drvdata(psy);
++	unsigned int reg0f;
++	u16 adc;
++	int ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_MANUFACTURER:
++		val->strval = "Southchip";
++		return 0;
++	case POWER_SUPPLY_PROP_MODEL_NAME:
++		val->strval = "SC8541";
++		return 0;
++	case POWER_SUPPLY_PROP_SCOPE:
++		val->intval = POWER_SUPPLY_SCOPE_DEVICE;
++		return 0;
++	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
++		val->intval = sc->vbus_ovp_uv;
++		return 0;
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		val->intval = sc->bus_ocp_ua;
++		return 0;
++	case POWER_SUPPLY_PROP_ONLINE:
++		ret = regmap_read(sc->regmap, SC8541_REG_CHG_CTRL, &reg0f);
++		if (ret)
++			return ret;
++		val->intval = !!(reg0f & SC8541_CHG_CTRL_CHG_EN);
++		return 0;
++	case POWER_SUPPLY_PROP_STATUS:
++		ret = regmap_read(sc->regmap, SC8541_REG_CHG_CTRL, &reg0f);
++		if (ret)
++			return ret;
++		if (reg0f & SC8541_CHG_CTRL_CHG_EN)
++			val->intval = POWER_SUPPLY_STATUS_CHARGING;
++		else if (reg0f & SC8541_CHG_CTRL_EN_OTG)
++			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++		else
++			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		return 0;
++	case POWER_SUPPLY_PROP_HEALTH: {
++		unsigned int stat3, stat4;
++
++		ret = regmap_read(sc->regmap, SC8541_REG_STAT3, &stat3);
++		if (ret)
++			return ret;
++		ret = regmap_read(sc->regmap, SC8541_REG_STAT4, &stat4);
++		if (ret)
++			return ret;
++
++		if (stat4 & BIT(7))
++			val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
++		else if (stat3 & (BIT(7) | BIT(6)))
++			val->intval = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++		else if (stat4 & (BIT(5) | BIT(4)))
++			val->intval = POWER_SUPPLY_HEALTH_OVERCURRENT;
++		else
++			val->intval = POWER_SUPPLY_HEALTH_GOOD;
++		return 0;
++	}
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		ret = sc8541_read_adc16(sc, SC8541_REG_VBUS_ADC_MSB, &adc);
++		if (ret)
++			return ret;
++		val->intval = (int)adc * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		ret = sc8541_read_adc16(sc, SC8541_REG_IBUS_ADC_MSB, &adc);
++		if (ret)
++			return ret;
++		val->intval = (int)adc * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
++		ret = sc8541_read_adc16(sc, SC8541_REG_VOUT_ADC_MSB, &adc);
++		if (ret)
++			return ret;
++		val->intval = (int)adc * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_AVG:
++		ret = sc8541_read_adc16(sc, SC8541_REG_VBAT_ADC_MSB, &adc);
++		if (ret)
++			return ret;
++		val->intval = (int)adc * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_TEMP:
++		ret = sc8541_read_adc16(sc, SC8541_REG_TDIE_ADC_MSB, &adc);
++		if (ret)
++			return ret;
++		/* 0.5 degC/LSB -> power_supply TEMP is 0.1 degC/LSB */
++		val->intval = (int)adc * 5;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static enum power_supply_property sc8541_props[] = {
++	POWER_SUPPLY_PROP_MANUFACTURER,
++	POWER_SUPPLY_PROP_MODEL_NAME,
++	POWER_SUPPLY_PROP_SCOPE,
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
++	POWER_SUPPLY_PROP_VOLTAGE_AVG,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++};
++
++static const struct power_supply_desc sc8541_psy_desc = {
++	.name = "sc8541-charger",
++	.type = POWER_SUPPLY_TYPE_MAINS,
++	.properties = sc8541_props,
++	.num_properties = ARRAY_SIZE(sc8541_props),
++	.get_property = sc8541_get_property,
++};
++
++static ssize_t mode_show(struct device *dev, struct device_attribute *attr,
++			 char *buf)
++{
++	struct power_supply *psy = dev_get_drvdata(dev);
++	struct sc8541_dev *sc = power_supply_get_drvdata(psy);
++	unsigned int reg0f;
++	const char *name;
++	int ret;
++
++	mutex_lock(&sc->lock);
++	ret = regmap_read(sc->regmap, SC8541_REG_CHG_CTRL, &reg0f);
++	if (ret) {
++		mutex_unlock(&sc->lock);
++		return ret;
++	}
++
++	if (reg0f & SC8541_CHG_CTRL_EN_OTG)
++		name = "otg_bypass";
++	else if (reg0f & SC8541_CHG_CTRL_CHG_EN)
++		name = (reg0f & SC8541_CHG_CTRL_BYPASS_MODE) ? "1to1" : "2to1";
++	else if (sc->mode == SC8541_MODE_2TO1_INIT)
++		name = "2to1_init";
++	else
++		name = "bypass";
++	mutex_unlock(&sc->lock);
++
++	return sysfs_emit(buf, "%s\n", name);
++}
++
++static ssize_t mode_store(struct device *dev, struct device_attribute *attr,
++			  const char *buf, size_t count)
++{
++	struct power_supply *psy = dev_get_drvdata(dev);
++	struct sc8541_dev *sc = power_supply_get_drvdata(psy);
++	enum sc8541_mode mode;
++	int ret;
++
++	if (sysfs_streq(buf, "bypass") || sysfs_streq(buf, "off"))
++		mode = SC8541_MODE_BYPASS;
++	else if (sysfs_streq(buf, "2to1_init"))
++		mode = SC8541_MODE_2TO1_INIT;
++	else if (sysfs_streq(buf, "2to1"))
++		mode = SC8541_MODE_2TO1;
++	else if (sysfs_streq(buf, "1to1"))
++		mode = SC8541_MODE_1TO1;
++	else if (sysfs_streq(buf, "otg_bypass"))
++		mode = SC8541_MODE_OTG_BYPASS;
++	else
++		return -EINVAL;
++
++	mutex_lock(&sc->lock);
++	ret = sc8541_set_mode_locked(sc, mode);
++	mutex_unlock(&sc->lock);
++	if (ret)
++		return ret;
++
++	power_supply_changed(sc->psy);
++	return count;
++}
++static DEVICE_ATTR_RW(mode);
++
++static ssize_t watchdog_kick_store(struct device *dev,
++				   struct device_attribute *attr,
++				   const char *buf, size_t count)
++{
++	struct power_supply *psy = dev_get_drvdata(dev);
++	struct sc8541_dev *sc = power_supply_get_drvdata(psy);
++	int ret = 0;
++
++	mutex_lock(&sc->lock);
++	if (sc->wdt_enable)
++		ret = regmap_write(sc->regmap, SC8541_REG_CTRL2,
++				   SC8541_CTRL2_WDT_5S);
++	mutex_unlock(&sc->lock);
++
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_WO(watchdog_kick);
++
++static ssize_t wdt_enable_show(struct device *dev,
++			       struct device_attribute *attr, char *buf)
++{
++	struct power_supply *psy = dev_get_drvdata(dev);
++	struct sc8541_dev *sc = power_supply_get_drvdata(psy);
++
++	return sysfs_emit(buf, "%d\n", sc->wdt_enable ? 1 : 0);
++}
++
++static ssize_t wdt_enable_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct power_supply *psy = dev_get_drvdata(dev);
++	struct sc8541_dev *sc = power_supply_get_drvdata(psy);
++	bool en;
++	int ret;
++
++	ret = kstrtobool(buf, &en);
++	if (ret)
++		return ret;
++
++	mutex_lock(&sc->lock);
++	sc->wdt_enable = en;
++	if (sc->mode == SC8541_MODE_2TO1 || sc->mode == SC8541_MODE_2TO1_INIT ||
++	    sc->mode == SC8541_MODE_1TO1) {
++		ret = regmap_write(sc->regmap, SC8541_REG_CTRL2,
++				   en ? SC8541_CTRL2_WDT_5S : SC8541_CTRL2_WDT_DIS);
++	}
++	mutex_unlock(&sc->lock);
++
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_RW(wdt_enable);
++
++static ssize_t status_regs_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	struct power_supply *psy = dev_get_drvdata(dev);
++	struct sc8541_dev *sc = power_supply_get_drvdata(psy);
++	unsigned int r0f, s3, s4, s5;
++	int ret;
++
++	mutex_lock(&sc->lock);
++	ret = regmap_read(sc->regmap, SC8541_REG_CHG_CTRL, &r0f);
++	if (!ret)
++		ret = regmap_read(sc->regmap, SC8541_REG_STAT3, &s3);
++	if (!ret)
++		ret = regmap_read(sc->regmap, SC8541_REG_STAT4, &s4);
++	if (!ret)
++		ret = regmap_read(sc->regmap, SC8541_REG_STAT5, &s5);
++	mutex_unlock(&sc->lock);
++	if (ret)
++		return ret;
++
++	return sysfs_emit(buf, "reg0f=0x%02x stat3=0x%02x stat4=0x%02x stat5=0x%02x\n",
++			  r0f, s3, s4, s5);
++}
++static DEVICE_ATTR_RO(status_regs);
++
++static struct attribute *sc8541_attrs[] = {
++	&dev_attr_mode.attr,
++	&dev_attr_watchdog_kick.attr,
++	&dev_attr_wdt_enable.attr,
++	&dev_attr_status_regs.attr,
++	NULL,
++};
++
++static const struct attribute_group sc8541_attr_group = {
++	.attrs = sc8541_attrs,
++};
++
++static const struct attribute_group *sc8541_attr_groups[] = {
++	&sc8541_attr_group,
++	NULL,
++};
++
++static int sc8541_probe(struct i2c_client *client)
++{
++	struct power_supply_config psy_cfg = {};
++	struct sc8541_dev *sc;
++	unsigned int dev_id;
++	int ret;
++
++	sc = devm_kzalloc(&client->dev, sizeof(*sc), GFP_KERNEL);
++	if (!sc)
++		return -ENOMEM;
++
++	sc->dev = &client->dev;
++	sc->wdt_enable = true;
++	mutex_init(&sc->lock);
++	i2c_set_clientdata(client, sc);
++
++	sc->regmap = devm_regmap_init_i2c(client, &sc8541_regmap_config);
++	if (IS_ERR(sc->regmap))
++		return dev_err_probe(sc->dev, PTR_ERR(sc->regmap),
++				     "failed to init regmap\n");
++
++	ret = regmap_read(sc->regmap, SC8541_REG_DEVICE_ID, &dev_id);
++	if (ret)
++		return dev_err_probe(sc->dev, ret,
++				     "failed to read SC8541 device ID\n");
++	sc->device_id = dev_id;
++
++	sc->vbus_ovp_uv = SC8541_DEFAULT_VBUS_OVP_UV;
++	sc->vac_ovp_uv = SC8541_DEFAULT_VAC_OVP_UV;
++	sc->bat_ovp_uv = SC8541_DEFAULT_BAT_OVP_UV;
++	sc->bus_ocp_ua = SC8541_DEFAULT_BUS_OCP_UA;
++
++	device_property_read_u32(sc->dev, "southchip,vbus-ovp-microvolt",
++				 &sc->vbus_ovp_uv);
++	device_property_read_u32(sc->dev, "southchip,vac-ovp-microvolt",
++				 &sc->vac_ovp_uv);
++	device_property_read_u32(sc->dev, "southchip,bat-ovp-microvolt",
++				 &sc->bat_ovp_uv);
++	device_property_read_u32(sc->dev, "southchip,bus-ocp-microamp",
++				 &sc->bus_ocp_ua);
++
++	mutex_lock(&sc->lock);
++	ret = sc8541_apply_bypass_locked(sc);
++	mutex_unlock(&sc->lock);
++	if (ret)
++		return dev_err_probe(sc->dev, ret,
++				     "failed to arm PD/QC pass-through\n");
++
++	psy_cfg.drv_data = sc;
++	psy_cfg.fwnode = dev_fwnode(sc->dev);
++	psy_cfg.attr_grp = sc8541_attr_groups;
++
++	sc->psy = devm_power_supply_register(sc->dev, &sc8541_psy_desc, &psy_cfg);
++	if (IS_ERR(sc->psy))
++		return dev_err_probe(sc->dev, PTR_ERR(sc->psy),
++				     "failed to register power_supply\n");
++
++	dev_info(sc->dev,
++		 "Southchip SC8541 (id=0x%02x) ready in PD/QC bypass mode\n",
++		 sc->device_id);
++	return 0;
++}
++
++static void sc8541_remove(struct i2c_client *client)
++{
++	struct sc8541_dev *sc = i2c_get_clientdata(client);
++
++	mutex_lock(&sc->lock);
++	sc8541_apply_bypass_locked(sc);
++	mutex_unlock(&sc->lock);
++}
++
++static void sc8541_shutdown(struct i2c_client *client)
++{
++	struct sc8541_dev *sc = i2c_get_clientdata(client);
++
++	mutex_lock(&sc->lock);
++	sc8541_apply_bypass_locked(sc);
++	mutex_unlock(&sc->lock);
++}
++
++static int sc8541_suspend(struct device *dev)
++{
++	struct sc8541_dev *sc = dev_get_drvdata(dev);
++
++	mutex_lock(&sc->lock);
++	if (sc->mode == SC8541_MODE_BYPASS)
++		regmap_write(sc->regmap, SC8541_REG_ADC_CTRL1, 0x00);
++	mutex_unlock(&sc->lock);
++	return 0;
++}
++
++static int sc8541_resume(struct device *dev)
++{
++	struct sc8541_dev *sc = dev_get_drvdata(dev);
++	int ret = 0;
++
++	mutex_lock(&sc->lock);
++	if (sc->mode == SC8541_MODE_BYPASS)
++		ret = sc8541_apply_bypass_locked(sc);
++	mutex_unlock(&sc->lock);
++	return ret;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sc8541_pm_ops, sc8541_suspend, sc8541_resume);
++
++static const struct i2c_device_id sc8541_id[] = {
++	{ "sc8541" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, sc8541_id);
++
++static const struct of_device_id sc8541_of_match[] = {
++	{ .compatible = "southchip,sc8541" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sc8541_of_match);
++
++static struct i2c_driver sc8541_driver = {
++	.driver = {
++		.name = "sc8541-charger",
++		.of_match_table = sc8541_of_match,
++		.pm = pm_sleep_ptr(&sc8541_pm_ops),
++	},
++	.id_table = sc8541_id,
++	.probe = sc8541_probe,
++	.remove = sc8541_remove,
++	.shutdown = sc8541_shutdown,
++};
++module_i2c_driver(sc8541_driver);
++
++MODULE_AUTHOR("Adine Vikash <hello@adinetech.com>");
++MODULE_DESCRIPTION("Southchip SC8541 switched-capacitor 2:1/1:1 charge pump driver");
++MODULE_LICENSE("GPL");

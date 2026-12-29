@@ -29,6 +29,7 @@ import time
 TCPM_DIR = "/sys/class/power_supply/tcpm-source-psy-c440000.spmi:pmic@0:typec@1500"
 PM_DIR = "/sys/class/power_supply/pm6150-charger"
 QG_DIR = "/sys/class/power_supply/qcom_qg"
+SC8541_DIR = "/sys/class/power_supply/sc8541-charger"
 I2C_DEV = "/dev/i2c-5"
 CP_ADDR = 0x65
 
@@ -88,9 +89,15 @@ class _SmbusIoctl(ctypes.Structure):
 
 
 class SC8541:
+    """Interface to Southchip SC8541 via kernel power_supply sysfs (preferred)
+    with transparent fallback to raw I2C on older kernels without sc8541_charger."""
+
     def __init__(self, dev=I2C_DEV, addr=CP_ADDR):
-        self.fd = os.open(dev, os.O_RDWR)
-        fcntl.ioctl(self.fd, I2C_SLAVE_FORCE, addr)
+        self.use_sysfs = os.path.isdir(SC8541_DIR)
+        self.fd = -1
+        if not self.use_sysfs:
+            self.fd = os.open(dev, os.O_RDWR)
+            fcntl.ioctl(self.fd, I2C_SLAVE_FORCE, addr)
 
     def close(self):
         if self.fd >= 0:
@@ -112,6 +119,10 @@ class SC8541:
         return (self.r8(reg) << 8) | self.r8(reg + 1)
 
     def init_svooc_2to1(self, wdt_enable=True):
+        if self.use_sysfs:
+            wr_sys(SC8541_DIR + "/wdt_enable", "1" if wdt_enable else "0")
+            wr_sys(SC8541_DIR + "/mode", "2to1_init")
+            return
         reg10 = 0x70 if wdt_enable else 0x74  # BIT2=0 enables 5s HW watchdog
         cfg = [
             (0x0F, 0x02),
@@ -143,14 +154,24 @@ class SC8541:
             self.r8(r)
 
     def kick_wdt(self, wdt_enable=True):
-        if wdt_enable:
-            self.w8(0x10, 0x70)
+        if not wdt_enable:
+            return
+        if self.use_sysfs:
+            wr_sys(SC8541_DIR + "/watchdog_kick", "1")
+            return
+        self.w8(0x10, 0x70)
 
     def arm(self):
+        if self.use_sysfs:
+            wr_sys(SC8541_DIR + "/mode", "2to1")
+            return
         self.w8(0x0F, 0x12)
 
     def disarm_safe(self):
         try:
+            if self.use_sysfs:
+                wr_sys(SC8541_DIR + "/mode", "bypass")
+                return
             self.w8(0x0F, 0x02)
             self.w8(0x06, 0x46)
             self.w8(0x0E, 0x48)
@@ -160,6 +181,27 @@ class SC8541:
             pass
 
     def read_telemetry(self):
+        if self.use_sysfs:
+            regs = {"reg0f": 0, "stat3": 0, "stat4": 0, "stat5": 0}
+            for tok in rd_sys(SC8541_DIR + "/status_regs").split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    if k in regs:
+                        try:
+                            regs[k] = int(v, 16)
+                        except ValueError:
+                            pass
+            return {
+                "reg0f": regs["reg0f"],
+                "stat3": regs["stat3"],
+                "stat4": regs["stat4"],
+                "stat5": regs["stat5"],
+                "ibus_ma": rd_int(SC8541_DIR + "/current_now") // 1000,
+                "vbus_mv": rd_int(SC8541_DIR + "/voltage_now") // 1000,
+                "vout_mv": rd_int(SC8541_DIR + "/constant_charge_voltage") // 1000,
+                "vbat_cp_mv": rd_int(SC8541_DIR + "/voltage_avg") // 1000,
+                "tdie_c": round(rd_int(SC8541_DIR + "/temp") / 10.0, 1),
+            }
         return {
             "reg0f": self.r8(0x0F),
             "stat3": self.r8(0x15),

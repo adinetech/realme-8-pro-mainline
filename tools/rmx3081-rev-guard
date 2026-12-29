@@ -17,6 +17,7 @@ VBUS_DEV_GLOB = "/sys/devices/platform/soc@0/c440000.spmi/spmi-0/0-00/*usb-vbus-
 LOG_PATH = pathlib.Path("/tmp/rev_guard.log")
 PID_PATH = pathlib.Path("/tmp/rev_guard.pid")
 
+SC8541_MODE_PATH = pathlib.Path("/sys/class/power_supply/sc8541-charger/mode")
 I2C_DEV = "/dev/i2c-5"
 CP_ADDR = 0x65
 I2C_SLAVE_FORCE = 0x0706
@@ -44,17 +45,23 @@ class _SmbusIoctl(ctypes.Structure):
 
 
 class SC8541OtgBypass:
-    """Enable EN_OTG | ACDRV2 (0x0F=0x22) on 5-0065 during OTG to eliminate
-    the ~687 mV reverse body-diode drop across the external OVP MOSFET."""
+    """Enable EN_OTG | ACDRV2 on SC8541 during OTG to eliminate the ~687 mV
+    reverse body-diode drop across the external OVP MOSFET. Prefers kernel
+    sc8541-charger sysfs, falling back to raw I2C on older kernels."""
 
     def __init__(self):
+        self.use_sysfs = SC8541_MODE_PATH.exists()
         self.fd = -1
         self.active = False
-        try:
-            self.fd = os.open(I2C_DEV, os.O_RDWR)
-            fcntl.ioctl(self.fd, I2C_SLAVE_FORCE, CP_ADDR)
-        except OSError as e:
-            log(f"WARN cannot open {I2C_DEV} for SC8541 OTG bypass: {e}")
+        if not self.use_sysfs:
+            try:
+                self.fd = os.open(I2C_DEV, os.O_RDWR)
+                fcntl.ioctl(self.fd, I2C_SLAVE_FORCE, CP_ADDR)
+            except OSError as e:
+                log(f"WARN cannot open {I2C_DEV} for SC8541 OTG bypass: {e}")
+
+    def available(self):
+        return self.use_sysfs or self.fd >= 0
 
     def close(self):
         self.disable()
@@ -74,6 +81,16 @@ class SC8541OtgBypass:
         fcntl.ioctl(self.fd, I2C_SMBUS, arg)
 
     def ensure_enabled(self):
+        if self.use_sysfs:
+            try:
+                if rd(SC8541_MODE_PATH, "") != "otg_bypass":
+                    wr(SC8541_MODE_PATH, "otg_bypass")
+                    if not self.active:
+                        log("SC8541 OTG bypass ON (sysfs mode=otg_bypass)")
+                self.active = True
+            except OSError as e:
+                log(f"WARN SC8541 sysfs OTG bypass enable failed: {e}")
+            return
         if self.fd < 0:
             return
         try:
@@ -89,7 +106,17 @@ class SC8541OtgBypass:
             log(f"WARN SC8541 OTG bypass enable failed: {e}")
 
     def disable(self):
-        if not self.active or self.fd < 0:
+        if not self.active:
+            return
+        if self.use_sysfs:
+            try:
+                wr(SC8541_MODE_PATH, "bypass")
+                log("SC8541 OTG bypass OFF (sysfs mode=bypass)")
+            except OSError as e:
+                log(f"WARN SC8541 sysfs OTG bypass disable failed: {e}")
+            self.active = False
+            return
+        if self.fd < 0:
             return
         try:
             self._w8(0x0F, 0x02)
@@ -206,7 +233,7 @@ def main():
 
     log(
         f"started hw_limit={'yes' if limit_path else 'no'} "
-        f"cp_otg={'yes' if cp_otg.fd >= 0 else 'no'} "
+        f"cp_otg={'sysfs' if cp_otg.use_sysfs else ('i2c' if cp_otg.fd >= 0 else 'no')} "
         f"max={cfg['max_current_ma']}mA min={cfg['min_current_ma']}mA "
         f"soft={cfg['vbat_soft_mv']}mV hard={cfg['vbat_hard_mv']}mV "
         f"soc_floor={cfg['soc_floor']}% tbat={cfg['tbat_soft_c']}/{cfg['tbat_hard_c']}C "

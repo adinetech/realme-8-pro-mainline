@@ -25,6 +25,7 @@ import time
 
 PM_DIR = "/sys/class/power_supply/pm6150-charger"
 QG_DIR = "/sys/class/power_supply/qcom_qg"
+SC8541_DIR = "/sys/class/power_supply/sc8541-charger"
 TCPM_DIR = "/sys/class/power_supply/tcpm-source-psy-c440000.spmi:pmic@0:typec@1500"
 PPS_STATE_PATH = "/run/rmx3081-pps-charge.json"
 
@@ -267,6 +268,7 @@ def is_dcp_wall_brick():
 
 class VoocHardware:
     def __init__(self):
+        self.cp_sysfs = os.path.isdir(SC8541_DIR)
         self.i2c_fd = os.open(I2C_DEV, os.O_RDWR)
         self.cid_sw = -1
         self.sw1 = -1
@@ -411,6 +413,10 @@ class VoocHardware:
         return (self.cp_r8(reg) << 8) | self.cp_r8(reg + 1)
 
     def cp_init_svooc(self, wdt_enable=True):
+        if self.cp_sysfs:
+            wr_sys(SC8541_DIR + "/wdt_enable", "1" if wdt_enable else "0")
+            wr_sys(SC8541_DIR + "/mode", "2to1_init")
+            return
         reg10 = 0x70 if wdt_enable else 0x74  # BIT2=0 enables 5s HW watchdog
         cfg = [
             (0x00, 0x78),  # BATOVP 4.70 V
@@ -441,6 +447,9 @@ class VoocHardware:
             self.cp_r8(r)
 
     def cp_init_vooc_1to1(self, wdt_enable=True):
+        if self.cp_sysfs:
+            wr_sys(SC8541_DIR + "/wdt_enable", "1" if wdt_enable else "0")
+            return
         reg10 = 0x70 if wdt_enable else 0x74
         cfg = [
             (0x0F, 0x0A),  # 1:1 bypass mode
@@ -455,18 +464,30 @@ class VoocHardware:
     def cp_kick_wdt(self, wdt_enable=True):
         if wdt_enable:
             try:
-                self.cp_w8(0x10, 0x70)
+                if self.cp_sysfs:
+                    wr_sys(SC8541_DIR + "/watchdog_kick", "1")
+                else:
+                    self.cp_w8(0x10, 0x70)
             except OSError:
                 pass
 
     def cp_arm_2to1(self):
+        if self.cp_sysfs:
+            wr_sys(SC8541_DIR + "/mode", "2to1")
+            return
         self.cp_w8(0x0F, 0x12)
 
     def cp_arm_1to1(self):
+        if self.cp_sysfs:
+            wr_sys(SC8541_DIR + "/mode", "1to1")
+            return
         self.cp_w8(0x0F, 0x1A)
 
     def cp_restore_safe(self):
         try:
+            if self.cp_sysfs:
+                wr_sys(SC8541_DIR + "/mode", "bypass")
+                return
             self.cp_w8(0x0F, 0x02)
             self.cp_w8(0x06, 0x46)
             self.cp_w8(0x0E, 0x24)
@@ -477,6 +498,17 @@ class VoocHardware:
 
     def cp_read_tdie_ibus(self):
         try:
+            if self.cp_sysfs:
+                r0f = 0
+                for tok in rd_sys(SC8541_DIR + "/status_regs").split():
+                    if tok.startswith("reg0f="):
+                        r0f = int(tok.split("=", 1)[1], 16)
+                return {
+                    "reg0f": r0f,
+                    "ibus_ma": rd_int(SC8541_DIR + "/current_now") // 1000,
+                    "vbus_mv": rd_int(SC8541_DIR + "/voltage_now") // 1000,
+                    "tdie_c": round(rd_int(SC8541_DIR + "/temp") / 10.0, 1),
+                }
             return {
                 "reg0f": self.cp_r8(0x0F),
                 "ibus_ma": self.cp_r16be(0x25),
