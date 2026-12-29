@@ -113,7 +113,8 @@ Verify everything is up:
 ```sh
 systemctl is-system-running
 rmx3081-pps-ctl status   # 40-48 W USB-PD PPS direct charge-pump daemon
-rmx3081-rev-ctl status   # 15 W reverse USB-C powerbank guard
+rmx3081-vooc-ctl status  # Realme SuperVOOC / SuperDart (RT5125 + SC8541) daemon
+rmx3081-rev-ctl status   # 15 W reverse USB-C powerbank guard (source / auto / sink)
 ```
 
 ---
