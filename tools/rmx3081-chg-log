@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""
+RMX3081 Universal Standardized Charge Session Logger.
+
+Sleeps quietly when unplugged (zero disk writes). Whenever any charger is
+connected (SuperVOOC, USB-PD PPS, fixed USB-PD, or 5 V DCP/CDP/SDP), records
+standardized telemetry every 5 s from plug-in all the way through 100% Full
+to /var/log/rmx3081-charge-sessions/<timestamp>.csv and appends a one-line
+session summary to /var/log/rmx3081-charge-history.csv on Full or unplug.
+"""
+
+import glob
+import json
+import os
+import signal
+import time
+
+PM_DIR = "/sys/class/power_supply/pm6150-charger"
+QG_DIR = "/sys/class/power_supply/qcom_qg"
+SC_DIR = "/sys/class/power_supply/sc8541-charger"
+TCPM_DIR = "/sys/class/power_supply/tcpm-source-psy-c440000.spmi:pmic@0:typec@1500"
+VOOC_STATE = "/run/rmx3081-vooc-charge.json"
+PPS_STATE = "/run/rmx3081-pps-charge.json"
+
+SESSION_DIR = "/var/log/rmx3081-charge-sessions"
+HISTORY_CSV = "/var/log/rmx3081-charge-history.csv"
+LATEST_LINK = "/var/log/rmx3081-charge-latest.csv"
+MAX_SESSIONS = 20
+
+SAMPLE_S = 5.0
+IDLE_S = 5.0
+
+CSV_HEADER = (
+    "ts,elapsed_s,protocol,soc,status,vbat_mv,ocv_mv,ibat_ma,pbat_w,"
+    "vbus_mv,ibus_ma,sc8541_mode,tdie_c,tpmic_c,tbat_c,charge_now_mah,charge_full_mah\n"
+)
+HIST_HEADER = (
+    "start_ts,end_ts,duration_s,peak_protocol,start_soc,end_soc,peak_pbat_w,"
+    "peak_ibat_ma,max_tbat_c,max_tdie_c,max_tpmic_c,end_charge_full_mah,reached_full,file\n"
+)
+
+
+def rd(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def rd_int(path, default=0):
+    try:
+        return int(rd(path))
+    except (ValueError, TypeError):
+        return default
+
+
+def rd_json(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def find_pmic_tz():
+    for tz in glob.glob("/sys/class/thermal/thermal_zone*"):
+        if "pm6150" in rd(tz + "/type").lower():
+            return tz + "/temp"
+    return None
+
+
+def detect_protocol(sc_mode, vbus_mv):
+    vst = rd_json(VOOC_STATE)
+    if vst.get("mode") == "active":
+        return vst.get("protocol", "SVOOC")
+    pst = rd_json(PPS_STATE)
+    if pst.get("mode") == "active":
+        return "PPS"
+    if sc_mode in ("2to1", "1to1"):
+        return "CP_" + sc_mode.upper()
+    tcpm_ut = rd(TCPM_DIR + "/usb_type")
+    if "[PD_PPS]" in tcpm_ut:
+        return "PD_PPS"
+    if "[PD]" in tcpm_ut or vbus_mv >= 7000:
+        return "PD"
+    pm_ut = rd(PM_DIR + "/usb_type")
+    for tag in ("DCP", "CDP", "SDP"):
+        if f"[{tag}]" in pm_ut:
+            return tag
+    return "USB"
+
+
+def is_plugged():
+    return rd_int(PM_DIR + "/online") == 1 or rd_int(SC_DIR + "/online") == 1
+
+
+def prune_old_sessions():
+    files = sorted(glob.glob(os.path.join(SESSION_DIR, "*.csv")))
+    for old in files[:-MAX_SESSIONS]:
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+
+
+def append_history(row):
+    need_hdr = not os.path.exists(HISTORY_CSV) or os.path.getsize(HISTORY_CSV) == 0
+    with open(HISTORY_CSV, "a") as f:
+        if need_hdr:
+            f.write(HIST_HEADER)
+        f.write(row + "\n")
+
+
+def main():
+    running = True
+
+    def _stop(_sig, _frame):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    pmic_tz = find_pmic_tz()
+    os.makedirs(SESSION_DIR, exist_ok=True)
+
+    while running:
+        if not is_plugged():
+            time.sleep(IDLE_S)
+            continue
+
+        # New charging session started
+        t0 = time.monotonic()
+        start_ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        fname = time.strftime("%Y-%m-%d_%H%M%S.csv")
+        fpath = os.path.join(SESSION_DIR, fname)
+        prune_old_sessions()
+
+        start_soc = rd_int(QG_DIR + "/capacity")
+        end_soc = start_soc
+        peak_pbat = 0.0
+        peak_ibat = 0
+        peak_proto = "USB"
+        max_tbat = 0.0
+        max_tdie = 0.0
+        max_tpmic = 0.0
+        end_full_mah = rd_int(QG_DIR + "/charge_full") // 1000
+        reached_full = False
+        full_post_samples = 0
+
+        try:
+            with open(fpath, "w", buffering=1) as fh:
+                fh.write(CSV_HEADER)
+                try:
+                    tmp_link = LATEST_LINK + ".tmp"
+                    if os.path.lexists(tmp_link):
+                        os.remove(tmp_link)
+                    os.symlink(fpath, tmp_link)
+                    os.replace(tmp_link, LATEST_LINK)
+                except OSError:
+                    pass
+
+                while running and is_plugged():
+                    elapsed = int(time.monotonic() - t0)
+                    ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+                    soc = rd_int(QG_DIR + "/capacity")
+                    status = rd(QG_DIR + "/status", "Unknown")
+                    vbat_mv = rd_int(QG_DIR + "/voltage_now") // 1000
+                    ocv_mv = rd_int(QG_DIR + "/voltage_ocv") // 1000
+                    ibat_ma = rd_int(QG_DIR + "/current_now") // 1000
+                    pbat_w = round(vbat_mv * ibat_ma / 1e6, 2)
+                    tbat_c = round(rd_int(QG_DIR + "/temp") / 10.0, 1)
+                    chg_now_mah = rd_int(QG_DIR + "/charge_now") // 1000
+                    chg_full_mah = rd_int(QG_DIR + "/charge_full") // 1000
+                    tpmic_c = round(rd_int(pmic_tz) / 1000.0, 1) if pmic_tz else 0.0
+
+                    sc_mode = rd(SC_DIR + "/mode", "none")
+                    sc_vbus_mv = rd_int(SC_DIR + "/voltage_now") // 1000
+                    sc_ibus_ma = rd_int(SC_DIR + "/current_now") // 1000
+                    tdie_c = round(rd_int(SC_DIR + "/temp") / 10.0, 1) if os.path.isdir(SC_DIR) else 0.0
+
+                    pm_vbus_mv = rd_int(PM_DIR + "/voltage_now") // 1000
+                    pm_ibus_ma = rd_int(PM_DIR + "/current_now") // 1000
+                    vbus_mv = sc_vbus_mv if sc_mode in ("2to1", "1to1") and sc_vbus_mv > 1000 else pm_vbus_mv
+                    ibus_ma = sc_ibus_ma if sc_mode in ("2to1", "1to1") and sc_ibus_ma > 0 else pm_ibus_ma
+
+                    proto = detect_protocol(sc_mode, vbus_mv)
+
+                    end_soc = soc
+                    end_full_mah = chg_full_mah
+                    if pbat_w > peak_pbat:
+                        peak_pbat = pbat_w
+                        peak_proto = proto
+                    if ibat_ma > peak_ibat:
+                        peak_ibat = ibat_ma
+                    if tbat_c > max_tbat:
+                        max_tbat = tbat_c
+                    if tdie_c > max_tdie:
+                        max_tdie = tdie_c
+                    if tpmic_c > max_tpmic:
+                        max_tpmic = tpmic_c
+
+                    fh.write(
+                        f"{ts},{elapsed},{proto},{soc},{status},{vbat_mv},{ocv_mv},"
+                        f"{ibat_ma},{pbat_w:.2f},{vbus_mv},{ibus_ma},{sc_mode},"
+                        f"{tdie_c:.1f},{tpmic_c:.1f},{tbat_c:.1f},{chg_now_mah},{chg_full_mah}\n"
+                    )
+
+                    if status == "Full" or (soc >= 100 and ibat_ma <= 100):
+                        reached_full = True
+                        full_post_samples += 1
+                        if full_post_samples >= 3:
+                            break
+                    else:
+                        full_post_samples = 0
+
+                    time.sleep(SAMPLE_S)
+        except OSError:
+            pass
+
+        end_ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+        dur_s = int(time.monotonic() - t0)
+        if dur_s >= 10:
+            append_history(
+                f"{start_ts},{end_ts},{dur_s},{peak_proto},{start_soc},{end_soc},"
+                f"{peak_pbat:.2f},{peak_ibat},{max_tbat:.1f},{max_tdie:.1f},"
+                f"{max_tpmic:.1f},{end_full_mah},{int(reached_full)},{fname}"
+            )
+
+        # If stopped because Full was reached, wait quietly until unplug
+        while running and reached_full and is_plugged():
+            time.sleep(IDLE_S)
+
+
+if __name__ == "__main__":
+    main()

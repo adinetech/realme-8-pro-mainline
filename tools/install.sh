@@ -80,6 +80,7 @@ CORE_BINS=(
     rmx3081-pps-ctl
     rmx3081-vooc-chg
     rmx3081-vooc-ctl
+    rmx3081-chg-log
     rmx3081-rev-guard
     rmx3081-rev-ctl
     rmx3081-pwrbtn-blank
@@ -94,6 +95,7 @@ CORE_SERVICES=(
     rmx3081-batt-guard.service
     rmx3081-pps-chg.service
     rmx3081-vooc-chg.service
+    rmx3081-chg-log.service
     rmx3081-rev-guard.service
     rmx3081-pwrbtn.service
     rmx3081-ntp.service
@@ -203,7 +205,8 @@ if [ "$ENABLE_SERVICES" -eq 1 ]; then
         fi
         # Start/restart background daemons safely
         for svc in rmx3081-mods.service rmx3081-audio.service rmx3081-batt-guard.service \
-                   rmx3081-pps-chg.service rmx3081-vooc-chg.service rmx3081-rev-guard.service rmx3081-pwrbtn.service; do
+                   rmx3081-pps-chg.service rmx3081-vooc-chg.service rmx3081-chg-log.service \
+                   rmx3081-rev-guard.service rmx3081-pwrbtn.service; do
             run systemctl restart "$svc" || true
         done
         if [ "$WITH_OLED" -eq 1 ]; then
