@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Configure 2 GiB ZSTD compressed zram swap on /dev/zram0 (zero UFS wear).
+set -euo pipefail
+
+SIZE="${RMX3081_ZRAM_SIZE:-2G}"
+ALGO="${RMX3081_ZRAM_ALGO:-zstd}"
+DEV="/dev/zram0"
+
+case "${1:-start}" in
+  start)
+    if grep -qx "$DEV" < <(swapon --show=NAME --noheadings 2>/dev/null || true); then
+      exit 0
+    fi
+    modprobe zram num_devices=1
+    echo 1 > /sys/block/zram0/reset 2>/dev/null || true
+    if grep -qw "$ALGO" /sys/block/zram0/comp_algorithm 2>/dev/null; then
+      echo "$ALGO" > /sys/block/zram0/comp_algorithm
+    fi
+    echo "$SIZE" > /sys/block/zram0/disksize
+    mkswap -q "$DEV"
+    swapon -p 100 "$DEV"
+    ;;
+  stop)
+    if grep -qx "$DEV" < <(swapon --show=NAME --noheadings 2>/dev/null || true); then
+      swapoff "$DEV"
+    fi
+    if [ -w /sys/block/zram0/reset ]; then
+      echo 1 > /sys/block/zram0/reset || true
+    fi
+    ;;
+  *)
+    echo "Usage: $0 {start|stop}" >&2
+    exit 2
+    ;;
+esac

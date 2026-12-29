@@ -16,6 +16,7 @@ SHELL_FILES=(
   tools/rmx3081-cam-snap
   tools/rmx3081-pan-up
   tools/rmx3081-sysinit
+  tools/rmx3081-zram
   tools/legacy/*.sh
   tools/legacy/rmx3081-cam-boot-hook
   tools/legacy/rmx3081-iw

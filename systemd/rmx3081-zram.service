@@ -1,0 +1,13 @@
+[Unit]
+Description=RMX3081 2 GiB ZSTD Compressed zram Swap
+After=local-fs.target
+ConditionPathExists=/sys/module
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/rmx3081-zram start
+ExecStop=/usr/local/bin/rmx3081-zram stop
+
+[Install]
+WantedBy=multi-user.target

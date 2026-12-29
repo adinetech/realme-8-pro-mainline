@@ -87,6 +87,7 @@ CORE_BINS=(
     rmx3081-ntp-sync
     rmx3081-cam-snap
     rmx3081-pan-up
+    rmx3081-zram
 )
 
 CORE_SERVICES=(
@@ -99,6 +100,7 @@ CORE_SERVICES=(
     rmx3081-rev-guard.service
     rmx3081-pwrbtn.service
     rmx3081-ntp.service
+    rmx3081-zram.service
 )
 
 if [ "$UNINSTALL" -eq 1 ]; then
@@ -190,12 +192,9 @@ if [ "$ENABLE_SERVICES" -eq 1 ]; then
             run ln -sf "/etc/systemd/system/${svc}" \
                 "${ROOT}/etc/systemd/system/multi-user.target.wants/${svc}"
         done
-        # Mask binfmt_misc units (CONFIG_BINFMT_MISC is not enabled in kernel)
-        run ln -sf /dev/null "${ROOT}/etc/systemd/system/proc-sys-fs-binfmt_misc.mount"
-        run ln -sf /dev/null "${ROOT}/etc/systemd/system/systemd-binfmt.service"
     elif command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
         echo "==> Reloading systemd and enabling services"
-        run systemctl mask proc-sys-fs-binfmt_misc.mount systemd-binfmt.service 2>/dev/null || true
+        run systemctl unmask proc-sys-fs-binfmt_misc.mount systemd-binfmt.service 2>/dev/null || true
         run systemctl daemon-reload
         for svc in "${SERVICES[@]}"; do
             run systemctl enable "$svc"
@@ -204,7 +203,7 @@ if [ "$ENABLE_SERVICES" -eq 1 ]; then
             run udevadm control --reload-rules || true
         fi
         # Start/restart background daemons safely
-        for svc in rmx3081-mods.service rmx3081-audio.service rmx3081-batt-guard.service \
+        for svc in rmx3081-mods.service rmx3081-zram.service rmx3081-audio.service rmx3081-batt-guard.service \
                    rmx3081-pps-chg.service rmx3081-vooc-chg.service rmx3081-chg-log.service \
                    rmx3081-rev-guard.service rmx3081-pwrbtn.service; do
             run systemctl restart "$svc" || true

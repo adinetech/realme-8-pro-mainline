@@ -51,7 +51,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  obj-$(CONFIG_MACSMC_POWER)	+= macsmc-power.o
 --- /dev/null
 +++ b/drivers/power/supply/sc8541_charger.c
-@@ -0,0 +1,757 @@
+@@ -0,0 +1,773 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Southchip SC8541 switched-capacitor 2:1 / 1:1 direct charge pump driver.
@@ -68,6 +68,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 + */
 +
 +#include <linux/bits.h>
++#include <linux/delay.h>
 +#include <linux/i2c.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
@@ -222,18 +223,32 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +static int sc8541_read_adc16(struct sc8541_dev *sc, u8 reg_msb, u16 *val)
 +{
 +	unsigned int msb, lsb;
++	bool woke_adc = false;
 +	int ret;
++
++	mutex_lock(&sc->lock);
++	if (sc->mode == SC8541_MODE_BYPASS) {
++		ret = regmap_write(sc->regmap, SC8541_REG_ADC_CTRL1, SC8541_ADC_EN);
++		if (ret)
++			goto out;
++		woke_adc = true;
++		msleep(20);
++	}
 +
 +	ret = regmap_read(sc->regmap, reg_msb, &msb);
 +	if (ret)
-+		return ret;
++		goto out;
 +
 +	ret = regmap_read(sc->regmap, reg_msb + 1, &lsb);
 +	if (ret)
-+		return ret;
++		goto out;
 +
 +	*val = ((msb & 0xff) << 8) | (lsb & 0xff);
-+	return 0;
++out:
++	if (woke_adc)
++		regmap_write(sc->regmap, SC8541_REG_ADC_CTRL1, 0x00);
++	mutex_unlock(&sc->lock);
++	return ret;
 +}
 +
 +static void sc8541_clear_flags_locked(struct sc8541_dev *sc)
@@ -279,7 +294,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	ret = regmap_write(sc->regmap, SC8541_REG_CTRL2, SC8541_CTRL2_WDT_DIS);
 +	if (ret)
 +		return ret;
-+	ret = regmap_write(sc->regmap, SC8541_REG_ADC_CTRL1, SC8541_ADC_EN);
++	ret = regmap_write(sc->regmap, SC8541_REG_ADC_CTRL1, 0x00);
 +	if (ret)
 +		return ret;
 +	ret = regmap_write(sc->regmap, SC8541_REG_ADC_CTRL2, 0x00);
@@ -374,6 +389,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +			   SC8541_CHG_CTRL_EN_OTG | SC8541_CHG_CTRL_ACDRV2_EN);
 +	if (ret)
 +		return ret;
++	regmap_write(sc->regmap, SC8541_REG_ADC_CTRL1, SC8541_ADC_EN);
 +
 +	sc->mode = SC8541_MODE_OTG_BYPASS;
 +	return 0;
