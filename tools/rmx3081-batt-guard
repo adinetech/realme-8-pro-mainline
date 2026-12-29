@@ -19,7 +19,9 @@ WARN_UV=3300000
 WARN_RESET_UV=3450000
 CUTOFF_UV=3200000
 HARD_UV=3000000
-POLL_S=5
+FAST_THRESH_UV=3600000
+POLL_FAST_S=5
+POLL_IDLE_S=30
 
 warned=0
 low_ticks=0
@@ -81,5 +83,9 @@ while true; do
     fi
   fi
 
-  sleep "$POLL_S"
+  if [ "$status" = "Discharging" ] && { [ "$v_uv" -lt "$FAST_THRESH_UV" ] || [ "$low_ticks" -gt 0 ] || [ "$cutoff_ticks" -gt 0 ]; }; then
+    sleep "$POLL_FAST_S"
+  else
+    sleep "$POLL_IDLE_S"
+  fi
 done

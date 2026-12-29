@@ -12,7 +12,9 @@ session summary to /var/log/rmx3081-charge-history.csv on Full or unplug.
 import glob
 import json
 import os
+import select
 import signal
+import socket
 import time
 
 PM_DIR = "/sys/class/power_supply/pm6150-charger"
@@ -117,12 +119,76 @@ def append_history(row):
         f.write(row + "\n")
 
 
+class UeventWaiter:
+    """Sleep with ~0 CPU wakeups until a kernel power_supply/typec uevent or timeout."""
+
+    def __init__(self):
+        self.sock = None
+        self.wake_r, self.wake_w = os.pipe()
+        os.set_blocking(self.wake_r, False)
+        os.set_blocking(self.wake_w, False)
+        try:
+            s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, getattr(socket, "NETLINK_KOBJECT_UEVENT", 15))
+            s.bind((os.getpid(), 1))
+            s.setblocking(False)
+            self.sock = s
+        except OSError:
+            self.sock = None
+
+    def wake(self):
+        try:
+            os.write(self.wake_w, b"1")
+        except OSError:
+            pass
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        for fd in (self.wake_r, self.wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def wait(self, timeout_s=60.0):
+        if self.sock is None:
+            r, _, _ = select.select([self.wake_r], [], [], timeout_s)
+            return bool(r)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False
+            r, _, _ = select.select([self.sock, self.wake_r], [], [], rem)
+            if not r:
+                return False
+            if self.wake_r in r:
+                try:
+                    os.read(self.wake_r, 64)
+                except OSError:
+                    pass
+                return True
+            if self.sock in r:
+                try:
+                    data = self.sock.recv(4096)
+                except OSError:
+                    continue
+                if b"SUBSYSTEM=power_supply" in data or b"SUBSYSTEM=typec" in data:
+                    return True
+
+
 def main():
     running = True
+    uevent = UeventWaiter()
 
     def _stop(_sig, _frame):
         nonlocal running
         running = False
+        uevent.wake()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
@@ -130,9 +196,10 @@ def main():
     pmic_tz = find_pmic_tz()
     os.makedirs(SESSION_DIR, exist_ok=True)
 
-    while running:
+    try:
+      while running:
         if not is_plugged():
-            time.sleep(IDLE_S)
+            uevent.wait(60.0)
             continue
 
         # New charging session started
@@ -244,7 +311,9 @@ def main():
 
         # If stopped because Full was reached, wait quietly until unplug
         while running and reached_full and is_plugged():
-            time.sleep(IDLE_S)
+            uevent.wait(60.0)
+    finally:
+        uevent.close()
 
 
 if __name__ == "__main__":

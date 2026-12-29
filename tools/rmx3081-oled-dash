@@ -80,6 +80,7 @@ EV_ABS = 0x03
 BTN_TOUCH = 330
 KEY_VOLUMEDOWN = 114
 KEY_VOLUMEUP = 115
+KEY_POWER = 116
 ABS_X = 0
 ABS_Y = 1
 ABS_MT_POSITION_X = 53
@@ -245,6 +246,22 @@ def step_page(delta, wake=False):
         page = (page + delta) % NUM_PAGES
         print(f"page -> {page}", flush=True)
     redraw_event.set()
+
+
+def pwr_key_thread(dev, name):
+    print(f"pwr listener on {dev} ({name})", flush=True)
+    try:
+        with open(dev, "rb") as f:
+            while True:
+                data = f.read(SIZE)
+                if len(data) < SIZE:
+                    continue
+                _, _, typ, code, val = struct.unpack(FMT, data)
+                if typ == EV_KEY and code == KEY_POWER and val == 0:
+                    # Power-button release may have just unblanked bl_power; wake UI immediately
+                    threading.Timer(0.15, redraw_event.set).start()
+    except Exception as e:
+        print(f"pwr error ({dev}): {e}", flush=True)
 
 
 def vol_key_thread(dev, name):
@@ -980,6 +997,8 @@ def main():
     threading.Thread(target=touch_thread, args=(w, h), daemon=True).start()
     for dev, name in find_input_devs(lambda n: "resin" in n or "gpio-keys" in n):
         threading.Thread(target=vol_key_thread, args=(dev, name), daemon=True).start()
+    for dev, name in find_input_devs(lambda n: "pwrkey" in n or "pon" in n):
+        threading.Thread(target=pwr_key_thread, args=(dev, name), daemon=True).start()
 
     renderers = [
         render_phone,
@@ -1024,7 +1043,7 @@ def main():
                 print(f"render error: {e}", flush=True)
             wait_s = 1.0 if (toast_msg and time.monotonic() < toast_until) else 5.0
         else:
-            wait_s = 1.0
+            wait_s = 15.0
         redraw_event.wait(timeout=wait_s)
 
 

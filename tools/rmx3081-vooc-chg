@@ -20,7 +20,9 @@ import ctypes
 import fcntl
 import json
 import os
+import select
 import signal
+import socket
 import time
 
 PM_DIR = "/sys/class/power_supply/pm6150-charger"
@@ -529,13 +531,77 @@ class VoocHardware:
                 pass
 
 
+class UeventWaiter:
+    """Sleep with ~0 CPU wakeups until a kernel power_supply/typec uevent or timeout."""
+
+    def __init__(self):
+        self.sock = None
+        self.wake_r, self.wake_w = os.pipe()
+        os.set_blocking(self.wake_r, False)
+        os.set_blocking(self.wake_w, False)
+        try:
+            s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, getattr(socket, "NETLINK_KOBJECT_UEVENT", 15))
+            s.bind((os.getpid(), 1))
+            s.setblocking(False)
+            self.sock = s
+        except OSError:
+            self.sock = None
+
+    def wake(self):
+        try:
+            os.write(self.wake_w, b"1")
+        except OSError:
+            pass
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        for fd in (self.wake_r, self.wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def wait(self, timeout_s=60.0):
+        if self.sock is None:
+            r, _, _ = select.select([self.wake_r], [], [], timeout_s)
+            return bool(r)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False
+            r, _, _ = select.select([self.sock, self.wake_r], [], [], rem)
+            if not r:
+                return False
+            if self.wake_r in r:
+                try:
+                    os.read(self.wake_r, 64)
+                except OSError:
+                    pass
+                return True
+            if self.sock in r:
+                try:
+                    data = self.sock.recv(4096)
+                except OSError:
+                    continue
+                if b"SUBSYSTEM=power_supply" in data or b"SUBSYSTEM=typec" in data:
+                    return True
+
+
 def main():
     running = True
+    uevent = UeventWaiter()
 
     def _stop(signum, _frame):
         nonlocal running
         log_msg(f"Signal {signum} received, shutting down cleanly.")
         running = False
+        uevent.wake()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
@@ -657,7 +723,7 @@ def main():
                     "pbat_w": round(vbat_mv * ibat_ma / 1e6, 2),
                     "tbat_c": tbat_c,
                 })
-                time.sleep(float(cfg["poll_idle_s"]))
+                uevent.wait(60.0)
                 continue
 
             if not cfg["enabled"]:
@@ -957,6 +1023,7 @@ def main():
     finally:
         stop_vooc("daemon_exit", "idle")
         hw.close()
+        uevent.close()
         log_msg("rmx3081-vooc-chg exited cleanly")
 
 

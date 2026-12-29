@@ -7,7 +7,9 @@ import glob
 import json
 import os
 import pathlib
+import select
 import signal
+import socket
 import time
 
 CONFIG_PATH = pathlib.Path("/etc/rmx3081/rev-charge.json")
@@ -212,13 +214,77 @@ def log(msg):
     print(line, end="", flush=True)
 
 
+class UeventWaiter:
+    """Sleep with ~0 CPU wakeups until a kernel typec/power_supply uevent or timeout."""
+
+    def __init__(self):
+        self.sock = None
+        self.wake_r, self.wake_w = os.pipe()
+        os.set_blocking(self.wake_r, False)
+        os.set_blocking(self.wake_w, False)
+        try:
+            s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, getattr(socket, "NETLINK_KOBJECT_UEVENT", 15))
+            s.bind((os.getpid(), 1))
+            s.setblocking(False)
+            self.sock = s
+        except OSError:
+            self.sock = None
+
+    def wake(self):
+        try:
+            os.write(self.wake_w, b"1")
+        except OSError:
+            pass
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        for fd in (self.wake_r, self.wake_w):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def wait(self, timeout_s=60.0):
+        if self.sock is None:
+            r, _, _ = select.select([self.wake_r], [], [], timeout_s)
+            return bool(r)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return False
+            r, _, _ = select.select([self.sock, self.wake_r], [], [], rem)
+            if not r:
+                return False
+            if self.wake_r in r:
+                try:
+                    os.read(self.wake_r, 64)
+                except OSError:
+                    pass
+                return True
+            if self.sock in r:
+                try:
+                    data = self.sock.recv(4096)
+                except OSError:
+                    continue
+                if b"SUBSYSTEM=typec" in data or b"SUBSYSTEM=power_supply" in data:
+                    return True
+
+
 def main():
     running = True
+    uevent = UeventWaiter()
 
     def _stop(signum, _frame):
         nonlocal running
         log(f"Signal {signum} received, exiting cleanly.")
         running = False
+        uevent.wake()
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
@@ -273,7 +339,12 @@ def main():
             cp_otg.disable()
 
         if not cfg.get("enabled", True):
-            time.sleep(max(0.5, float(cfg.get("poll_s", 1.0))))
+            uevent.wait(60.0)
+            continue
+
+        # Fast-path idle sleep when not sourcing OTG and not waiting on cooldown
+        if "[source]" not in role and not otg_on and paused_reason is None:
+            uevent.wait(60.0)
             continue
 
         vbat_mv = int(rd("/sys/class/power_supply/qcom_qg/voltage_now", "0")) / 1000.0
@@ -410,6 +481,7 @@ def main():
         time.sleep(max(0.5, float(cfg.get("poll_s", 1.0))))
     finally:
         cp_otg.close()
+        uevent.close()
 
 
 if __name__ == "__main__":
