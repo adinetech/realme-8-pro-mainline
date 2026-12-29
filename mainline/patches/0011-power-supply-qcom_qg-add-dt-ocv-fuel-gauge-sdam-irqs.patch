@@ -11,7 +11,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
 --- a/drivers/power/supply/qcom_qg.c
 +++ b/drivers/power/supply/qcom_qg.c
-@@ -1,823 +1,1149 @@
+@@ -1,823 +1,1221 @@
  // SPDX-License-Identifier: GPL-2.0-only
  /*
 - * Copyright (c) 2025, Marc Lainez <marc.lainez@gmail.com>
@@ -53,65 +53,26 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -#include <linux/property.h>
  #include <linux/regmap.h>
 -#include <linux/timekeeping.h>
++#include <linux/rtc.h>
  
 -/* Peripheral type register */
 -#define QG_PERPH_TYPE			0x04
 -#define QG_PERPH_TYPE_VALUE		0x0D
-+/* Peripheral identification */
-+#define QG_PERPH_SUBTYPE_REG		0x05
-+#define QG_ADC_IBAT_5A			0x03
-+#define QG_ADC_IBAT_5A_LSB_NA		152588
-+#define QG_ADC_IBAT_10A_LSB_NA		305176
- 
+-
 -/* Status registers */
 -#define QG_STATUS1			0x08
 -#define  QG_STATUS1_BATT_PRESENT	BIT(0)
-+/* Status & threshold registers */
-+#define QG_STATUS1_REG			0x08
-+#define QG_BATTERY_PRESENT_BIT		BIT(0)
-+#define QG_VBAT_EMPTY_THRESHOLD_REG	0x4b /* 50 mV/LSB */
-+#define QG_VBAT_LOW_THRESHOLD_REG	0x4c /* 50 mV/LSB */
- 
+-
 -#define QG_STATUS2			0x09
 -#define  QG_STATUS2_GOOD_OCV		BIT(1)
-+/* BATT offsets */
-+#define QG_S2_NORMAL_AVG_V_DATA0_REG	0x80 /* 2-byte 0x80-0x81 */
-+#define QG_S2_NORMAL_AVG_I_DATA0_REG	0x82 /* 2-byte 0x82-0x83 */
-+#define QG_LAST_ADC_V_DATA0_REG		0xc0 /* 2-byte 0xc0-0xc1 */
-+#define QG_LAST_ADC_I_DATA0_REG		0xc2 /* 2-byte 0xc2-0xc3 */
- 
+-
 -#define QG_STATUS3			0x0A
 -#define  QG_STATUS3_FIFO_RT_COUNT	GENMASK(3, 0)
-+/* SDAM offsets */
-+#define QG_SDAM_VALID_OFFSET		0x46 /* 1-byte */
-+#define QG_SDAM_SOC_OFFSET		0x47 /* 1-byte (0..100%) */
-+#define QG_SDAM_OCV_OFFSET		0x4c /* 4-byte uV */
-+#define QG_SDAM_LEARNED_CAPACITY_OFFSET	0x68 /* 2-byte mAh */
- 
+-
 -/* Data control */
 -#define QG_DATA_CTL1			0x41
 -#define  QG_DATA_CTL1_MASTER_HOLD	BIT(0)
-+/* Fuel gauge tuning constants */
-+#define QG_POLL_INTERVAL_MS		3000
-+#define QG_SDAM_SAVE_INTERVAL_NS	(60ULL * NSEC_PER_SEC)
-+#define QG_OCV_DRIFT_INTERVAL_NS	(10ULL * NSEC_PER_SEC)
-+#define QG_OCV_SEED_MAX_ERR_UV		250000
-+#define QG_OCV_SEED_LOAD_ERR_UOHM	150000
-+#define QG_OCV_SEED_MAX_ERR_CAP_UV	600000
-+#define QG_OCV_DRIFT_DENOM		50
-+#define QG_EMPTY_CONFIRM_COUNT		5
-+#define QG_REST_CURRENT_UA		250000
-+#define QG_CHG_ENTER_UA			100000
-+#define QG_CHG_EXIT_UA			50000
-+#define QG_DISCHG_ENTER_UA		(-100000)
-+#define QG_DISCHG_EXIT_UA		(-50000)
-+#define QG_DEFAULT_TERM_UA		100000
-+#define QG_DEFAULT_TEMP_DC		250
-+#define QG_LEARN_START_MAX_BP		2000 /* <= 20.0% */
-+#define QG_VBAT_MIN_VALID_UV		2500000
-+#define QG_VBAT_MAX_VALID_UV		4600000
-+#define QG_VBAT_THRESH_STEP_UV		50000
- 
+-
 -#define QG_DATA_CTL2			0x42
 -#define  QG_DATA_CTL2_BURST_AVG_HOLD	BIT(0)
 -
@@ -141,9 +102,57 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -/* SDAM (shared direct access memory) offsets */
 -#define QG_SDAM_VALID_OFFSET		0x46	/* 1-byte validity marker */
 -#define QG_SDAM_LEARNED_CAPACITY_OFFSET	0x68	/* 2-byte, mAh */
--
++/* Peripheral identification */
++#define QG_PERPH_SUBTYPE_REG		0x05
++#define QG_ADC_IBAT_5A			0x03
++#define QG_ADC_IBAT_5A_LSB_NA		152588
++#define QG_ADC_IBAT_10A_LSB_NA		305176
+ 
 -#define QG_OCV_STALE_SECS		180
--
++/* Status & threshold registers */
++#define QG_STATUS1_REG			0x08
++#define QG_BATTERY_PRESENT_BIT		BIT(0)
++#define QG_VBAT_EMPTY_THRESHOLD_REG	0x4b /* 50 mV/LSB */
++#define QG_VBAT_LOW_THRESHOLD_REG	0x4c /* 50 mV/LSB */
++
++/* BATT offsets */
++#define QG_S2_NORMAL_AVG_V_DATA0_REG	0x80 /* 2-byte 0x80-0x81 */
++#define QG_S2_NORMAL_AVG_I_DATA0_REG	0x82 /* 2-byte 0x82-0x83 */
++#define QG_LAST_ADC_V_DATA0_REG		0xc0 /* 2-byte 0xc0-0xc1 */
++#define QG_LAST_ADC_I_DATA0_REG		0xc2 /* 2-byte 0xc2-0xc3 */
++
++/* SDAM offsets */
++#define QG_SDAM_VALID_OFFSET		0x46 /* 1-byte */
++#define QG_SDAM_SOC_OFFSET		0x47 /* 1-byte (0..100%) */
++#define QG_SDAM_OCV_OFFSET		0x4c /* 4-byte uV */
++#define QG_SDAM_RTC_TIME_OFFSET		0x50 /* 4-byte PMIC RTC seconds */
++#define QG_SDAM_LEARNED_CAPACITY_OFFSET	0x68 /* 2-byte mAh */
++
++/* Fuel gauge tuning constants */
++#define QG_POLL_INTERVAL_MS		3000
++#define QG_SDAM_SAVE_INTERVAL_NS	(60ULL * NSEC_PER_SEC)
++#define QG_OCV_DRIFT_INTERVAL_NS	(10ULL * NSEC_PER_SEC)
++#define QG_OCV_SEED_MAX_ERR_UV		250000
++#define QG_OCV_SEED_LOAD_ERR_UOHM	150000
++#define QG_OCV_SEED_MAX_ERR_CAP_UV	600000
++#define QG_SDAM_RTC_BLEND_START_S	180ULL	/* 3 min */
++#define QG_SDAM_RTC_BLEND_FULL_S	3600ULL	/* 60 min */
++#define QG_SDAM_RTC_MAX_VALID_DT_S	(86400ULL * 365)
++#define QG_SDAM_RTC_BLEND_MAX_I_UA	1000000
++#define QG_OCV_DRIFT_DENOM		50
++#define QG_EMPTY_CONFIRM_COUNT		5
++#define QG_REST_CURRENT_UA		250000
++#define QG_CHG_ENTER_UA			100000
++#define QG_CHG_EXIT_UA			50000
++#define QG_DISCHG_ENTER_UA		(-100000)
++#define QG_DISCHG_EXIT_UA		(-50000)
++#define QG_DEFAULT_TERM_UA		100000
++#define QG_DEFAULT_TEMP_DC		250
++#define QG_LEARN_START_MAX_BP		2000 /* <= 20.0% */
++#define QG_VBAT_MIN_VALID_UV		2500000
++#define QG_VBAT_MAX_VALID_UV		4600000
++#define QG_VBAT_THRESH_STEP_UV		50000
+ 
 -struct qcom_qg {
 +struct qcom_qg_chip {
  	struct device *dev;
@@ -153,18 +162,25 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	unsigned int curr_lsb_na;
  
 -	struct power_supply *psy;
-+	struct iio_channel *batt_therm_chan;
-+	struct nvmem_device *sdam;
-+
-+	struct power_supply *batt_psy;
- 	struct power_supply_battery_info *batt_info;
- 
+-	struct power_supply_battery_info *batt_info;
+-
 -	struct iio_channel *batt_therm;
--	struct nvmem_device *sdam;
-+	struct mutex lock; /* protects fuel-gauge state and SDAM writes */
-+	struct delayed_work monitor_work;
++	struct iio_channel *batt_therm_chan;
+ 	struct nvmem_device *sdam;
  
 -	struct mutex lock; /* protects the FIFO/burst hold register sequences */
++	struct power_supply *batt_psy;
++	struct power_supply_battery_info *batt_info;
+ 
+-	/* Cached measurements (updated from IRQs and on-demand reads) */
+-	unsigned int vbat_uv;
+-	int ibat_ua;
+-	unsigned int ocv_uv;
+-	time64_t ocv_time;
+-	bool batt_present;
++	struct mutex lock; /* protects fuel-gauge state and SDAM writes */
++	struct delayed_work monitor_work;
++
 +	bool fg_initialized;
 +	s64 full_uah;
 +	s64 charge_uah;
@@ -177,13 +193,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	int last_reported_cap;
 +	int last_status;
 +	int empty_count;
- 
--	/* Cached measurements (updated from IRQs and on-demand reads) */
--	unsigned int vbat_uv;
--	int ibat_ua;
--	unsigned int ocv_uv;
--	time64_t ocv_time;
--	bool batt_present;
++
 +	bool learn_active;
 +	bool chg_full;
 +	int learn_start_bp;
@@ -261,35 +271,23 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	*val = div_u64((u64)raw * 194637, 1000);
  
 -	return ret;
--}
--
--static int qg_read_battery_present(struct qcom_qg *qg, bool *present)
--{
--	unsigned int val;
--	int ret;
--
--	ret = regmap_read(qg->regmap, qg->base + QG_STATUS1, &val);
--	if (ret)
--		return ret;
--
--	*present = !!(val & QG_STATUS1_BATT_PRESENT);
- 	return 0;
++	return 0;
  }
  
--static int qg_read_vbat(struct qcom_qg *qg, unsigned int *vbat_uv)
+-static int qg_read_battery_present(struct qcom_qg *qg, bool *present)
 +static int qcom_qg_get_temp_dc(struct qcom_qg_chip *chip, int *temp_dc)
  {
--	u16 raw;
+-	unsigned int val;
 -	int ret;
 +	int val, ret;
  
--	ret = qg_read16(qg, QG_LAST_ADC_V, &raw);
+-	ret = regmap_read(qg->regmap, qg->base + QG_STATUS1, &val);
 -	if (ret)
 +	ret = iio_read_channel_processed(chip->batt_therm_chan, &val);
 +	if (ret < 0)
  		return ret;
  
--	*vbat_uv = qg_raw_to_uv(raw);
+-	*present = !!(val & QG_STATUS1_BATT_PRESENT);
 +	val /= 100; /* millidegC -> decidegC */
 +	if (val >= -400 && val <= 1000)
 +		chip->last_temp_dc = val;
@@ -298,7 +296,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  	return 0;
  }
  
--static int qg_read_ibat(struct qcom_qg *qg, int *ibat_ua)
+-static int qg_read_vbat(struct qcom_qg *qg, unsigned int *vbat_uv)
 +static int qcom_qg_get_r_int_uohm(struct qcom_qg_chip *chip, int temp_dc)
  {
 -	u16 raw;
@@ -306,16 +304,14 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	struct power_supply_battery_info *info = chip->batt_info;
 +	int r_uohm, pct;
  
--	guard(mutex)(&qg->lock);
+-	ret = qg_read16(qg, QG_LAST_ADC_V, &raw);
+-	if (ret)
+-		return ret;
 +	if (!info || info->factory_internal_resistance_uohm <= 0)
 +		return 0;
  
--	/* Hold the burst average register to get a coherent reading */
--	ret = regmap_update_bits(qg->regmap, qg->base + QG_DATA_CTL2,
--				 QG_DATA_CTL2_BURST_AVG_HOLD,
--				 QG_DATA_CTL2_BURST_AVG_HOLD);
--	if (ret)
--		return ret;
+-	*vbat_uv = qg_raw_to_uv(raw);
+-	return 0;
 +	r_uohm = info->factory_internal_resistance_uohm;
 +	if (info->resist_table && info->resist_table_size > 0) {
 +		pct = power_supply_temp2resist_simple(info->resist_table,
@@ -324,61 +320,63 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +		if (pct > 0)
 +			r_uohm = div_s64((s64)r_uohm * pct, 100);
 +	}
- 
--	ret = qg_read16(qg, QG_LAST_BURST_AVG_I, &raw);
++
 +	return r_uohm;
-+}
+ }
+ 
+-static int qg_read_ibat(struct qcom_qg *qg, int *ibat_ua)
++/* Interpolate a single descending OCV table into basis points (0..10000) */
++static int qcom_qg_table_ocv_to_bp(const struct power_supply_battery_ocv_table *tbl,
++				   int len, int ocv_uv)
+ {
+-	u16 raw;
+-	int ret;
+-
+-	guard(mutex)(&qg->lock);
++	int i;
+ 
+-	/* Hold the burst average register to get a coherent reading */
+-	ret = regmap_update_bits(qg->regmap, qg->base + QG_DATA_CTL2,
+-				 QG_DATA_CTL2_BURST_AVG_HOLD,
+-				 QG_DATA_CTL2_BURST_AVG_HOLD);
+-	if (ret)
+-		return ret;
+-
+-	ret = qg_read16(qg, QG_LAST_BURST_AVG_I, &raw);
++	if (!tbl || len <= 0)
++		return -EINVAL;
  
 -	/* Always release the hold, even if the read failed */
 -	regmap_update_bits(qg->regmap, qg->base + QG_DATA_CTL2,
 -			   QG_DATA_CTL2_BURST_AVG_HOLD, 0);
-+/* Interpolate a single descending OCV table into basis points (0..10000) */
-+static int qcom_qg_table_ocv_to_bp(const struct power_supply_battery_ocv_table *tbl,
-+				   int len, int ocv_uv)
-+{
-+	int i;
- 
--	if (ret)
--		return ret;
-+	if (!tbl || len <= 0)
-+		return -EINVAL;
- 
--	*ibat_ua = qg_raw_to_ua(qg, (s16)raw);
--	return 0;
--}
 +	if (ocv_uv >= tbl[0].ocv)
 +		return tbl[0].capacity * 100;
  
--static int qg_read_ocv(struct qcom_qg *qg, unsigned int reg,
--		       unsigned int *ocv_uv)
--{
--	u16 raw;
--	int ret;
+-	if (ret)
+-		return ret;
 +	for (i = 0; i < len - 1; i++) {
 +		int hi_v = tbl[i].ocv;
 +		int lo_v = tbl[i + 1].ocv;
- 
--	ret = qg_read16(qg, reg, &raw);
--	if (ret)
--		return ret;
++
 +		if (ocv_uv >= lo_v) {
 +			int hi_bp = tbl[i].capacity * 100;
 +			int lo_bp = tbl[i + 1].capacity * 100;
 +			s64 num;
- 
--	*ocv_uv = qg_raw_to_uv(raw);
--	return 0;
++
 +			if (hi_v <= lo_v)
 +				return hi_bp;
 +			num = (s64)(ocv_uv - lo_v) * (hi_bp - lo_bp);
 +			return lo_bp + (int)div64_s64(num, hi_v - lo_v);
 +		}
 +	}
-+
+ 
+-	*ibat_ua = qg_raw_to_ua(qg, (s16)raw);
+-	return 0;
 +	return tbl[len - 1].capacity * 100;
  }
  
--static int qg_read_temperature(struct qcom_qg *qg, int *temp_decidegc)
+-static int qg_read_ocv(struct qcom_qg *qg, unsigned int reg,
+-		       unsigned int *ocv_uv)
 +/*
 + * Bilinearly interpolate across the battery's DT ocv-capacity-table-N arrays
 + * using (ocv_uv, temp_dc). Returns basis points (0..10000), or falls back to
@@ -387,24 +385,28 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +static int qcom_qg_ocv_to_soc_bp(struct qcom_qg_chip *chip, int ocv_uv,
 +				 int temp_dc)
  {
--	int ret, val;
+-	u16 raw;
+-	int ret;
 +	struct power_supply_battery_info *info = chip->batt_info;
 +	int lo_idx = -1, hi_idx = -1;
 +	int lo_t = INT_MIN, hi_t = INT_MAX;
 +	int bp_lo, bp_hi, i;
  
--	lockdep_assert_not_held(&qg->lock);
+-	ret = qg_read16(qg, reg, &raw);
+-	if (ret)
+-		return ret;
 +	for (i = 0; i < POWER_SUPPLY_OCV_TEMP_MAX; i++) {
 +		int t_dc;
  
--	if (!qg->batt_therm)
--		return -ENODEV;
+-	*ocv_uv = qg_raw_to_uv(raw);
+-	return 0;
+-}
 +		if (!info->ocv_table[i] || info->ocv_table_size[i] <= 0)
 +			continue;
  
--	ret = iio_read_channel_processed(qg->batt_therm, &val);
--	if (ret < 0)
--		return ret;
+-static int qg_read_temperature(struct qcom_qg *qg, int *temp_decidegc)
+-{
+-	int ret, val;
 +		t_dc = info->ocv_temp[i] * 10;
 +		if (t_dc <= temp_dc && t_dc > lo_t) {
 +			lo_t = t_dc;
@@ -416,14 +418,11 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +		}
 +	}
  
--	/* SPMI ADC5 bat_therm channel returns millidegrees */
--	*temp_decidegc = DIV_ROUND_CLOSEST(val, 100);
+-	lockdep_assert_not_held(&qg->lock);
 +	if (lo_idx < 0 && hi_idx < 0) {
 +		int v_min = info->voltage_min_design_uv;
 +		int v_max = info->voltage_max_design_uv;
- 
--	return 0;
--}
++
 +		if (v_max <= v_min)
 +			return 5000;
 +		if (ocv_uv <= v_min)
@@ -433,11 +432,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +		return (int)div64_s64((s64)(ocv_uv - v_min) * 10000LL,
 +				      v_max - v_min);
 +	}
- 
--static bool qg_ocv_valid(struct qcom_qg *qg)
--{
--	return qg->ocv_uv &&
--	       ktime_get_seconds() - qg->ocv_time <= QG_OCV_STALE_SECS;
++
 +	if (lo_idx < 0)
 +		lo_idx = hi_idx;
 +	if (hi_idx < 0)
@@ -454,37 +449,58 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	return clamp(bp_lo + (int)div64_s64((s64)(bp_hi - bp_lo) * (temp_dc - lo_t),
 +					    hi_t - lo_t),
 +		     0, 10000);
- }
++}
++
++static int qcom_qg_get_rtc_sec(u32 *sec)
++{
++#ifdef CONFIG_RTC_CLASS
++	struct rtc_device *rtc;
++	struct rtc_time tm;
++	time64_t t;
++	int ret;
  
--static int qg_read_fifo_vbat(struct qcom_qg *qg)
+-	if (!qg->batt_therm)
++	rtc = rtc_class_open(CONFIG_RTC_HCTOSYS_DEVICE);
++	if (!rtc)
+ 		return -ENODEV;
+ 
+-	ret = iio_read_channel_processed(qg->batt_therm, &val);
+-	if (ret < 0)
++	ret = rtc_read_time(rtc, &tm);
++	rtc_class_close(rtc);
++	if (ret)
+ 		return ret;
+ 
+-	/* SPMI ADC5 bat_therm channel returns millidegrees */
+-	*temp_decidegc = DIV_ROUND_CLOSEST(val, 100);
++	t = rtc_tm_to_time64(&tm);
++	if (t <= 0)
++		return -EINVAL;
+ 
++	*sec = (u32)t;
+ 	return 0;
+-}
++#else
++	return -ENODEV;
++#endif
++}
++
 +static void qcom_qg_save_sdam_locked(struct qcom_qg_chip *chip, bool force)
- {
--	unsigned int count_reg;
--	unsigned int fifo_count;
--	u64 vbat_sum = 0;
--	unsigned int valid = 0;
--	u16 raw;
--	int ret, i;
++{
 +	u64 now_ns = ktime_get_boottime_ns();
-+	__le32 ocv_le;
++	__le32 ocv_le, rtc_le;
 +	__le16 cap_le;
++	u32 rtc_sec;
 +	u8 valid = 1;
 +	u8 soc_u8;
 +	int pct;
- 
--	guard(mutex)(&qg->lock);
++
 +	if (!chip->sdam || !chip->fg_initialized || chip->full_uah <= 0)
 +		return;
- 
--	ret = qg_master_hold(qg, true);
--	if (ret)
--		return ret;
++
 +	if (!force && now_ns - chip->last_sdam_ns < QG_SDAM_SAVE_INTERVAL_NS)
 +		return;
- 
--	ret = regmap_read(qg->regmap, qg->base + QG_STATUS3, &count_reg);
--	if (ret)
--		goto release;
++
 +	pct = clamp_t(int,
 +		      (int)div64_s64(chip->charge_uah * 100 + chip->full_uah / 2,
 +				     chip->full_uah),
@@ -492,89 +508,81 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	soc_u8 = (u8)pct;
 +	ocv_le = cpu_to_le32((u32)max(chip->last_v_ocv_uv, 0));
 +	cap_le = cpu_to_le16((u16)div64_s64(chip->full_uah, 1000LL));
- 
--	fifo_count = FIELD_GET(QG_STATUS3_FIFO_RT_COUNT, count_reg);
--	fifo_count = min_t(unsigned int, fifo_count, QG_MAX_FIFO_LENGTH);
++
 +	nvmem_device_write(chip->sdam, QG_SDAM_VALID_OFFSET, 1, &valid);
 +	nvmem_device_write(chip->sdam, QG_SDAM_SOC_OFFSET, 1, &soc_u8);
 +	if (chip->last_v_ocv_uv >= QG_VBAT_MIN_VALID_UV &&
 +	    chip->last_v_ocv_uv <= QG_VBAT_MAX_VALID_UV)
 +		nvmem_device_write(chip->sdam, QG_SDAM_OCV_OFFSET, 4, &ocv_le);
++	if (!qcom_qg_get_rtc_sec(&rtc_sec)) {
++		rtc_le = cpu_to_le32(rtc_sec);
++		nvmem_device_write(chip->sdam, QG_SDAM_RTC_TIME_OFFSET, 4,
++				   &rtc_le);
++	}
 +	nvmem_device_write(chip->sdam, QG_SDAM_LEARNED_CAPACITY_OFFSET, 2,
 +			   &cap_le);
  
--	for (i = 0; i < fifo_count; i++) {
--		ret = qg_read16(qg, QG_V_FIFO0 + i * 2, &raw);
--		if (ret)
--			goto release;
-+	chip->last_sdam_ns = now_ns;
-+}
- 
--		if (raw == QG_FIFO_RESET_VAL)
--			continue;
--
--		vbat_sum += qg_raw_to_uv(raw);
--		valid++;
--	}
--
--	if (valid)
--		qg->vbat_uv = div_u64(vbat_sum, valid);
--
--release:
--	qg_master_hold(qg, false);
--	return ret;
--}
--
--static int qg_update_ocv(struct qcom_qg *qg)
+-static bool qg_ocv_valid(struct qcom_qg *qg)
 -{
--	unsigned int status2;
--	unsigned int ocv_uv;
+-	return qg->ocv_uv &&
+-	       ktime_get_seconds() - qg->ocv_time <= QG_OCV_STALE_SECS;
++	chip->last_sdam_ns = now_ns;
+ }
+ 
+-static int qg_read_fifo_vbat(struct qcom_qg *qg)
 +static int qcom_qg_fg_init_locked(struct qcom_qg_chip *chip)
-+{
+ {
+-	unsigned int count_reg;
+-	unsigned int fifo_count;
+-	u64 vbat_sum = 0;
+-	unsigned int valid = 0;
+-	u16 raw;
+-	int ret, i;
 +	struct power_supply_battery_info *info = chip->batt_info;
 +	s64 design_uah, min_full_uah, max_full_uah;
 +	int v_now = 0, i_now = 0, temp_dc = QG_DEFAULT_TEMP_DC;
-+	int r_uohm, v_ocv_est, max_err_uv, soc_bp;
++	int r_uohm, v_ocv_est, max_err_uv, soc_bp, ocv_soc_bp;
++	int rtc_blend_pct = 0;
 +	const char *seed_src = "ir_comp_live";
-+	__le32 sdam_ocv_le = 0;
++	__le32 sdam_ocv_le = 0, sdam_rtc_le = 0;
 +	__le16 sdam_cap_le = 0;
++	u64 rtc_dt_s = 0;
++	u32 now_rtc = 0;
 +	u8 sdam_valid = 0, sdam_soc = 0;
- 	int ret;
++	int ret;
  
--	lockdep_assert_held(&qg->lock);
+-	guard(mutex)(&qg->lock);
 +	if (!info)
 +		return -EAGAIN;
  
--	ret = regmap_read(qg->regmap, qg->base + QG_STATUS2, &status2);
+-	ret = qg_master_hold(qg, true);
 -	if (ret)
 -		return ret;
 +	design_uah = info->charge_full_design_uah > 0 ?
 +		     info->charge_full_design_uah : 4000000LL;
 +	min_full_uah = div64_s64(design_uah * 50, 100);
 +	max_full_uah = div64_s64(design_uah * 105, 100);
- 
--	/* Clear the sticky register by writing back */
--	regmap_write(qg->regmap, qg->base + QG_STATUS2, 0);
++
 +	chip->full_uah = design_uah;
 +	if (chip->sdam &&
 +	    nvmem_device_read(chip->sdam, QG_SDAM_LEARNED_CAPACITY_OFFSET,
 +			      2, &sdam_cap_le) >= 0) {
 +		s64 learned_uah = (s64)le16_to_cpu(sdam_cap_le) * 1000LL;
  
--	if (!(status2 & QG_STATUS2_GOOD_OCV))
--		return 0;
+-	ret = regmap_read(qg->regmap, qg->base + QG_STATUS3, &count_reg);
+-	if (ret)
+-		goto release;
 +		if (learned_uah >= min_full_uah && learned_uah <= max_full_uah)
 +			chip->full_uah = learned_uah;
 +	}
  
--	ret = qg_read_ocv(qg, QG_S3_GOOD_OCV_V, &ocv_uv);
--	if (ret)
--		return ret;
+-	fifo_count = FIELD_GET(QG_STATUS3_FIFO_RT_COUNT, count_reg);
+-	fifo_count = min_t(unsigned int, fifo_count, QG_MAX_FIFO_LENGTH);
 +	if (qcom_qg_get_temp_dc(chip, &temp_dc))
 +		temp_dc = chip->last_temp_dc;
  
--	qg->ocv_uv = ocv_uv;
--	qg->ocv_time = ktime_get_seconds();
+-	for (i = 0; i < fifo_count; i++) {
+-		ret = qg_read16(qg, QG_V_FIFO0 + i * 2, &raw);
 +	/*
 +	 * Prefer hardware-averaged S2 voltage/current at boot so transient
 +	 * boot-spike or post-heavy-load ADC noise does not distort the OCV
@@ -586,7 +594,8 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +		if (ret)
 +			return ret;
 +		ret = qcom_qg_get_current(chip, QG_LAST_ADC_I_DATA0_REG, &i_now);
-+		if (ret)
+ 		if (ret)
+-			goto release;
 +			return ret;
 +	} else {
 +		ret = qcom_qg_get_current(chip, QG_S2_NORMAL_AVG_I_DATA0_REG,
@@ -599,38 +608,24 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +		}
 +	}
  
--	return 0;
--}
+-		if (raw == QG_FIFO_RESET_VAL)
+-			continue;
 +	r_uohm = qcom_qg_get_r_int_uohm(chip, temp_dc);
 +	v_ocv_est = v_now - (int)div64_s64((s64)i_now * r_uohm, 1000000LL);
-+	soc_bp = qcom_qg_ocv_to_soc_bp(chip, v_ocv_est, temp_dc);
++	ocv_soc_bp = qcom_qg_ocv_to_soc_bp(chip, v_ocv_est, temp_dc);
++	soc_bp = ocv_soc_bp;
 +	chip->last_v_ocv_uv = v_ocv_est;
- 
--static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
--{
--	int temp_decidegc;
--	int cap, ret;
--
--	if (!qg->batt_info)
--		return -ENODATA;
--
- 	/*
--	 * Without OCV, it's impossible to calculate state-of-charge.
--	 * Well, you could try, but you'd get *massive* load swings.
++
++	/*
 +	 * Scale SDAM OCV acceptance tolerance with boot load current so
 +	 * rebooting under heavy discharge/charge or post-load polarization
 +	 * does not falsely reject valid SDAM state and drop SOC.
- 	 */
--	if (!qg->ocv_uv)
--		return -ENODATA;
++	 */
 +	max_err_uv = QG_OCV_SEED_MAX_ERR_UV +
 +		     (int)div64_s64((s64)abs(i_now) * QG_OCV_SEED_LOAD_ERR_UOHM,
 +				    1000000LL);
 +	max_err_uv = min(max_err_uv, QG_OCV_SEED_MAX_ERR_CAP_UV);
- 
--	ret = qg_read_temperature(qg, &temp_decidegc);
--	if (ret)
--		temp_decidegc = 250; /* default 25.0 degC */
++
 +	if (chip->sdam &&
 +	    nvmem_device_read(chip->sdam, QG_SDAM_VALID_OFFSET, 1,
 +			      &sdam_valid) >= 0 &&
@@ -641,26 +636,53 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	    nvmem_device_read(chip->sdam, QG_SDAM_OCV_OFFSET, 4,
 +			      &sdam_ocv_le) >= 0) {
 +		u32 sdam_ocv_uv = le32_to_cpu(sdam_ocv_le);
- 
--	cap = power_supply_batinfo_ocv2cap(qg->batt_info, qg->ocv_uv,
--					   temp_decidegc);
--	if (cap < 0)
--		return cap;
++
 +		if (sdam_ocv_uv >= QG_VBAT_MIN_VALID_UV &&
 +		    sdam_ocv_uv <= QG_VBAT_MAX_VALID_UV &&
-+		    !(sdam_soc == 0 && soc_bp >= 500) &&
++		    !(sdam_soc == 0 && ocv_soc_bp >= 500) &&
 +		    abs((int)sdam_ocv_uv - v_ocv_est) <= max_err_uv) {
-+			soc_bp = sdam_soc * 100;
-+			chip->last_v_ocv_uv = (int)sdam_ocv_uv;
-+			seed_src = "sdam";
++			if (!qcom_qg_get_rtc_sec(&now_rtc) &&
++			    nvmem_device_read(chip->sdam,
++					      QG_SDAM_RTC_TIME_OFFSET, 4,
++					      &sdam_rtc_le) >= 0) {
++				u32 sdam_rtc = le32_to_cpu(sdam_rtc_le);
++
++				if (sdam_rtc > 0 && now_rtc >= sdam_rtc &&
++				    (u64)(now_rtc - sdam_rtc) <= QG_SDAM_RTC_MAX_VALID_DT_S)
++					rtc_dt_s = now_rtc - sdam_rtc;
++			}
+ 
+-		vbat_sum += qg_raw_to_uv(raw);
+-		valid++;
++			if (rtc_dt_s > QG_SDAM_RTC_BLEND_START_S &&
++			    abs(i_now) <= QG_SDAM_RTC_BLEND_MAX_I_UA) {
++				u64 span = QG_SDAM_RTC_BLEND_FULL_S -
++					   QG_SDAM_RTC_BLEND_START_S;
++				u64 over = rtc_dt_s - QG_SDAM_RTC_BLEND_START_S;
++
++				rtc_blend_pct = (int)min_t(u64, 100ULL,
++							   div64_u64(over * 100ULL, span));
++				soc_bp = ((100 - rtc_blend_pct) * (sdam_soc * 100) +
++					  rtc_blend_pct * ocv_soc_bp) / 100;
++				chip->last_v_ocv_uv =
++					((100 - rtc_blend_pct) * (int)sdam_ocv_uv +
++					 rtc_blend_pct * v_ocv_est) / 100;
++				seed_src = rtc_blend_pct >= 100 ?
++					   "ocv_rtc_expired" : "sdam_rtc_blend";
++			} else {
++				soc_bp = sdam_soc * 100;
++				chip->last_v_ocv_uv = (int)sdam_ocv_uv;
++				seed_src = "sdam";
++			}
 +		} else {
 +			dev_info(chip->dev,
 +				 "Rejecting stale SDAM OCV=%u uV (est=%d uV, tol=%d uV, i=%d uA)\n",
 +				 sdam_ocv_uv, v_ocv_est, max_err_uv, i_now);
 +		}
-+	}
+ 	}
  
--	*capacity = clamp(cap, 0, 100);
+-	if (valid)
+-		qg->vbat_uv = div_u64(vbat_sum, valid);
 +	chip->charge_uah = div64_s64(chip->full_uah * soc_bp, 10000LL);
 +	chip->rem_ua_ms = 0;
 +	chip->last_ns = ktime_get_boottime_ns();
@@ -670,22 +692,25 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	chip->empty_count = 0;
 +	chip->learn_active = false;
 +	chip->fg_initialized = true;
- 
++
 +	dev_info(chip->dev,
-+		 "Fuel gauge seeded via %s: %d.%02d%% (ocv=%d uV, est=%d uV, i=%d uA, temp=%d.%d C, full=%lld uAh, R_int=%d uOhm)\n",
++		 "Fuel gauge seeded via %s: %d.%02d%% (ocv=%d uV, est=%d uV, i=%d uA, temp=%d.%d C, full=%lld uAh, R_int=%d uOhm, dt=%llus, blend=%d%%)\n",
 +		 seed_src, soc_bp / 100, soc_bp % 100, chip->last_v_ocv_uv,
 +		 v_ocv_est, i_now, temp_dc / 10, abs(temp_dc % 10),
-+		 chip->full_uah, r_uohm);
-+
++		 chip->full_uah, r_uohm, rtc_dt_s, rtc_blend_pct);
+ 
+-release:
+-	qg_master_hold(qg, false);
+-	return ret;
 +	qcom_qg_save_sdam_locked(chip, true);
- 	return 0;
++	return 0;
  }
  
--static int qg_get_charge_full(struct qcom_qg *qg, int *charge_uah)
+-static int qg_update_ocv(struct qcom_qg *qg)
 +static int qcom_qg_fg_update_locked(struct qcom_qg_chip *chip)
  {
--	u8 valid;
--	__le16 raw;
+-	unsigned int status2;
+-	unsigned int ocv_uv;
 +	struct power_supply_battery_info *info = chip->batt_info;
 +	int v_now, i_now, v_avg, i_avg, temp_dc = chip->last_temp_dc;
 +	int r_uohm, v_ocv_est, ocv_bp, fv_uv, taper_uv, full_v_uv, term_ua, cutoff_uv;
@@ -695,73 +720,66 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	u64 now_ns;
  	int ret;
  
--	if (!qg->sdam)
--		return -ENODATA;
+-	lockdep_assert_held(&qg->lock);
+-
+-	ret = regmap_read(qg->regmap, qg->base + QG_STATUS2, &status2);
+-	if (ret)
+-		return ret;
 +	if (!chip->fg_initialized) {
 +		ret = qcom_qg_fg_init_locked(chip);
 +		if (ret)
 +			return ret;
 +	}
  
--	ret = nvmem_device_read(qg->sdam, QG_SDAM_VALID_OFFSET, 1, &valid);
--	if (ret < 0)
--		return ret;
--	if (ret != 1 || !valid)
--		return -ENODATA;
+-	/* Clear the sticky register by writing back */
+-	regmap_write(qg->regmap, qg->base + QG_STATUS2, 0);
 +	now_ns = ktime_get_boottime_ns();
 +	if (now_ns <= chip->last_ns)
 +		return 0;
  
--	ret = nvmem_device_read(qg->sdam, QG_SDAM_LEARNED_CAPACITY_OFFSET,
--				sizeof(raw), &raw);
--	if (ret < 0)
+-	if (!(status2 & QG_STATUS2_GOOD_OCV))
 +	dt_ms = (s64)div_u64(now_ns - chip->last_ns, NSEC_PER_MSEC);
 +	if (dt_ms <= 0)
-+		return 0;
+ 		return 0;
 +	chip->last_ns = now_ns;
-+
+ 
+-	ret = qg_read_ocv(qg, QG_S3_GOOD_OCV_V, &ocv_uv);
 +	ret = qcom_qg_get_current(chip, QG_LAST_ADC_I_DATA0_REG, &i_now);
 +	if (ret)
- 		return ret;
--	if (ret != sizeof(raw))
--		return -EIO;
-+	ret = qcom_qg_get_voltage(chip, QG_LAST_ADC_V_DATA0_REG, &v_now);
-+	if (ret)
 +		return ret;
++	ret = qcom_qg_get_voltage(chip, QG_LAST_ADC_V_DATA0_REG, &v_now);
+ 	if (ret)
+ 		return ret;
  
--	/* 0 mAh means no full-charge learning cycle has completed yet */
--	if (!le16_to_cpu(raw))
--		return -ENODATA;
+-	qg->ocv_uv = ocv_uv;
+-	qg->ocv_time = ktime_get_seconds();
+-
+-	return 0;
+-}
+-
+-static int qg_get_capacity(struct qcom_qg *qg, int *capacity)
+-{
+-	int temp_decidegc;
+-	int cap, ret;
 +	if (qcom_qg_get_voltage(chip, QG_S2_NORMAL_AVG_V_DATA0_REG, &v_avg) ||
 +	    v_avg < QG_VBAT_MIN_VALID_UV || v_avg > QG_VBAT_MAX_VALID_UV)
 +		v_avg = v_now;
 +	if (qcom_qg_get_current(chip, QG_S2_NORMAL_AVG_I_DATA0_REG, &i_avg))
 +		i_avg = i_now;
- 
--	*charge_uah = le16_to_cpu(raw) * 1000;
++
 +	qcom_qg_get_temp_dc(chip, &temp_dc);
- 
--	return 0;
--}
++
 +	/* Coulomb count using hardware-averaged current: uA * ms / 3,600,000 = uAh */
 +	total_ua_ms = chip->rem_ua_ms + (s64)i_avg * dt_ms;
 +	delta_uah = div64_s64(total_ua_ms, 3600000LL);
 +	chip->rem_ua_ms = total_ua_ms - delta_uah * 3600000LL;
 +	chip->charge_uah += delta_uah;
- 
--static int qg_get_health(struct qcom_qg *qg, int *health)
--{
--	struct power_supply_battery_info *info = qg->batt_info;
--	int temp_decidegc;
--	int ret;
++
 +	/* Track full-cycle charge integration for aged capacity learning */
 +	if (chip->full_uah > 0) {
 +		int cur_bp = (int)div64_s64(chip->charge_uah * 10000LL,
 +					    chip->full_uah);
- 
--	if (!qg->batt_present) {
--		*health = POWER_SUPPLY_HEALTH_UNKNOWN;
--		return 0;
++
 +		if (!chip->learn_active && i_avg > QG_CHG_ENTER_UA &&
 +		    cur_bp <= QG_LEARN_START_MAX_BP) {
 +			chip->learn_active = true;
@@ -787,10 +805,10 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +						     max_full_uah);
 +			}
 +		}
- 	}
++	}
  
--	if (info) {
--		ret = qg_read_temperature(qg, &temp_decidegc);
+-	if (!qg->batt_info)
+-		return -ENODATA;
 +	if (v_avg >= QG_VBAT_MIN_VALID_UV && v_avg <= QG_VBAT_MAX_VALID_UV) {
 +		r_uohm = qcom_qg_get_r_int_uohm(chip, temp_dc);
 +		v_ocv_est = v_avg - (int)div64_s64((s64)i_avg * r_uohm,
@@ -806,9 +824,12 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +				(chip->last_v_ocv_uv * 15 + v_ocv_est) / 16;
 +		}
  
--		/* No thermistor is not a health fault */
--		if (ret && ret != -ENODEV)
--			return ret;
+-	/*
+-	 * Without OCV, it's impossible to calculate state-of-charge.
+-	 * Well, you could try, but you'd get *massive* load swings.
+-	 */
+-	if (!qg->ocv_uv)
+-		return -ENODATA;
 +		/*
 +		 * Time-gated near-rest monotonic OCV drift correction: never
 +		 * pull SOC upward while discharging or downward while charging.
@@ -818,7 +839,158 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +			ocv_bp = qcom_qg_ocv_to_soc_bp(chip, v_ocv_est, temp_dc);
 +			ocv_uah = div64_s64(chip->full_uah * ocv_bp, 10000LL);
 +			err_uah = ocv_uah - chip->charge_uah;
++
++			if ((i_avg < 0 && err_uah < 0) ||
++			    (i_avg > 0 && err_uah > 0) ||
++			    i_avg == 0)
++				chip->charge_uah += div64_s64(err_uah,
++							      QG_OCV_DRIFT_DENOM);
++			chip->last_ocv_ns = now_ns;
++		}
  
+-	ret = qg_read_temperature(qg, &temp_decidegc);
+-	if (ret)
+-		temp_decidegc = 250; /* default 25.0 degC */
++		/* Full-charge CV taper convergence & capacity learning */
++		fv_uv = info->constant_charge_voltage_max_uv > 0 ?
++			info->constant_charge_voltage_max_uv :
++			info->voltage_max_design_uv;
++		taper_uv = fv_uv - 20000;
++		full_v_uv = fv_uv - 60000;
++		term_ua = info->charge_term_current_ua > 0 ?
++			  info->charge_term_current_ua : QG_DEFAULT_TERM_UA;
++		at_taper = taper_uv > QG_VBAT_MIN_VALID_UV &&
++			   v_avg >= taper_uv && i_avg > 0 && i_avg <= term_ua;
++		hw_full = chip->chg_full && full_v_uv > QG_VBAT_MIN_VALID_UV &&
++			  v_avg >= full_v_uv && i_avg >= -50000 &&
++			  i_avg <= term_ua;
++
++		if (at_taper || hw_full) {
++			if (chip->learn_active && chip->learn_delta_uah > 0 &&
++			    chip->learn_start_bp <= QG_LEARN_START_MAX_BP) {
++				s64 span_bp = 10000LL - chip->learn_start_bp;
++				s64 implied_uah = div64_s64(chip->learn_delta_uah * 10000LL,
++							    span_bp);
++
++				design_uah = info->charge_full_design_uah > 0 ?
++					     info->charge_full_design_uah : 4000000LL;
++				min_full_uah = div64_s64(design_uah * 50, 100);
++				max_full_uah = div64_s64(design_uah * 105, 100);
++				implied_uah = clamp(implied_uah, min_full_uah,
++						    max_full_uah);
++
++				if (chip->full_uah == design_uah)
++					chip->full_uah = implied_uah;
++				else if (implied_uah > chip->full_uah)
++					chip->full_uah = max(
++						div64_s64(chip->full_uah + implied_uah, 2),
++						min(chip->learn_delta_uah, max_full_uah));
++				else
++					chip->full_uah = div64_s64(chip->full_uah * 3 +
++								   implied_uah, 4);
++
++				chip->learn_active = false;
++				dev_info(chip->dev,
++					 "Learned full capacity: %lld uAh (implied=%lld, delta=%lld)\n",
++					 chip->full_uah, implied_uah,
++					 chip->learn_delta_uah);
++				qcom_qg_save_sdam_locked(chip, true);
++			}
++			if (hw_full) {
++				s64 gap = chip->full_uah - chip->charge_uah;
+ 
+-	cap = power_supply_batinfo_ocv2cap(qg->batt_info, qg->ocv_uv,
+-					   temp_decidegc);
+-	if (cap < 0)
+-		return cap;
++				chip->charge_uah += gap > 10000 ?
++						    div64_s64(gap, 2) : gap;
++			} else {
++				chip->charge_uah += div64_s64(chip->full_uah -
++							      chip->charge_uah, 4);
++			}
++		}
+ 
+-	*capacity = clamp(cap, 0, 100);
++		/* Debounced empty voltage cutoff (ignore transient load dips) */
++		cutoff_uv = info->voltage_min_design_uv > 0 ?
++			    info->voltage_min_design_uv : 3200000;
++		if (i_avg < 0 && v_now <= cutoff_uv && v_avg <= cutoff_uv) {
++			if (++chip->empty_count >= QG_EMPTY_CONFIRM_COUNT)
++				chip->charge_uah = 0;
++		} else {
++			chip->empty_count = 0;
++		}
++	}
+ 
++	chip->charge_uah = clamp_t(s64, chip->charge_uah, 0, chip->full_uah);
+ 	return 0;
+ }
+ 
+-static int qg_get_charge_full(struct qcom_qg *qg, int *charge_uah)
++static int qcom_qg_get_capacity(struct qcom_qg_chip *chip, int *val)
+ {
+-	u8 valid;
+-	__le16 raw;
+-	int ret;
++	int pct, ret;
+ 
+-	if (!qg->sdam)
+-		return -ENODATA;
+-
+-	ret = nvmem_device_read(qg->sdam, QG_SDAM_VALID_OFFSET, 1, &valid);
+-	if (ret < 0)
+-		return ret;
+-	if (ret != 1 || !valid)
+-		return -ENODATA;
+-
+-	ret = nvmem_device_read(qg->sdam, QG_SDAM_LEARNED_CAPACITY_OFFSET,
+-				sizeof(raw), &raw);
+-	if (ret < 0)
++	mutex_lock(&chip->lock);
++	ret = qcom_qg_fg_update_locked(chip);
++	if (ret) {
++		mutex_unlock(&chip->lock);
+ 		return ret;
+-	if (ret != sizeof(raw))
+-		return -EIO;
+-
+-	/* 0 mAh means no full-charge learning cycle has completed yet */
+-	if (!le16_to_cpu(raw))
+-		return -ENODATA;
+-
+-	*charge_uah = le16_to_cpu(raw) * 1000;
++	}
++	pct = clamp_t(int,
++		      (int)div64_s64(chip->charge_uah * 100 + chip->full_uah / 2,
++				     chip->full_uah),
++		      0, 100);
++	mutex_unlock(&chip->lock);
+ 
++	*val = pct;
+ 	return 0;
+ }
+ 
+-static int qg_get_health(struct qcom_qg *qg, int *health)
++static struct power_supply *qcom_qg_get_supplier(struct qcom_qg_chip *chip)
+ {
+-	struct power_supply_battery_info *info = qg->batt_info;
+-	int temp_decidegc;
+-	int ret;
++	struct power_supply *sup;
+ 
+-	if (!qg->batt_present) {
+-		*health = POWER_SUPPLY_HEALTH_UNKNOWN;
+-		return 0;
+-	}
+-
+-	if (info) {
+-		ret = qg_read_temperature(qg, &temp_decidegc);
+-
+-		/* No thermistor is not a health fault */
+-		if (ret && ret != -ENODEV)
+-			return ret;
+-
 -		if (!ret) {
 -			/* Unset thresholds stay 0; 0 degC is a valid reading. */
 -			if (info->temp_alert_max > 0 &&
@@ -841,184 +1013,29 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -				*health = POWER_SUPPLY_HEALTH_COOL;
 -				return 0;
 -			}
-+			if ((i_avg < 0 && err_uah < 0) ||
-+			    (i_avg > 0 && err_uah > 0) ||
-+			    i_avg == 0)
-+				chip->charge_uah += div64_s64(err_uah,
-+							      QG_OCV_DRIFT_DENOM);
-+			chip->last_ocv_ns = now_ns;
- 		}
--	}
- 
--	*health = POWER_SUPPLY_HEALTH_GOOD;
-+		/* Full-charge CV taper convergence & capacity learning */
-+		fv_uv = info->constant_charge_voltage_max_uv > 0 ?
-+			info->constant_charge_voltage_max_uv :
-+			info->voltage_max_design_uv;
-+		taper_uv = fv_uv - 20000;
-+		full_v_uv = fv_uv - 60000;
-+		term_ua = info->charge_term_current_ua > 0 ?
-+			  info->charge_term_current_ua : QG_DEFAULT_TERM_UA;
-+		at_taper = taper_uv > QG_VBAT_MIN_VALID_UV &&
-+			   v_avg >= taper_uv && i_avg > 0 && i_avg <= term_ua;
-+		hw_full = chip->chg_full && full_v_uv > QG_VBAT_MIN_VALID_UV &&
-+			  v_avg >= full_v_uv && i_avg >= -50000 &&
-+			  i_avg <= term_ua;
- 
--	if (info && qg->vbat_uv) {
--		if (qg->vbat_uv < info->voltage_min_design_uv)
--			*health = POWER_SUPPLY_HEALTH_DEAD;
--		else if (qg->vbat_uv > info->voltage_max_design_uv)
--			*health = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
--	}
-+		if (at_taper || hw_full) {
-+			if (chip->learn_active && chip->learn_delta_uah > 0 &&
-+			    chip->learn_start_bp <= QG_LEARN_START_MAX_BP) {
-+				s64 span_bp = 10000LL - chip->learn_start_bp;
-+				s64 implied_uah = div64_s64(chip->learn_delta_uah * 10000LL,
-+							    span_bp);
- 
--	return 0;
--}
-+				design_uah = info->charge_full_design_uah > 0 ?
-+					     info->charge_full_design_uah : 4000000LL;
-+				min_full_uah = div64_s64(design_uah * 50, 100);
-+				max_full_uah = div64_s64(design_uah * 105, 100);
-+				implied_uah = clamp(implied_uah, min_full_uah,
-+						    max_full_uah);
- 
--static irqreturn_t qg_fifo_done_irq(int irq, void *data)
--{
--	struct qcom_qg *qg = data;
--	int ret;
-+				if (chip->full_uah == design_uah)
-+					chip->full_uah = implied_uah;
-+				else if (implied_uah > chip->full_uah)
-+					chip->full_uah = max(
-+						div64_s64(chip->full_uah + implied_uah, 2),
-+						min(chip->learn_delta_uah, max_full_uah));
-+				else
-+					chip->full_uah = div64_s64(chip->full_uah * 3 +
-+								   implied_uah, 4);
- 
--	ret = qg_read_fifo_vbat(qg);
--	if (ret)
--		dev_warn_once(qg->dev, "Failed to read FIFO: %d\n", ret);
-+				chip->learn_active = false;
-+				dev_info(chip->dev,
-+					 "Learned full capacity: %lld uAh (implied=%lld, delta=%lld)\n",
-+					 chip->full_uah, implied_uah,
-+					 chip->learn_delta_uah);
-+				qcom_qg_save_sdam_locked(chip, true);
-+			}
-+			if (hw_full) {
-+				s64 gap = chip->full_uah - chip->charge_uah;
-+
-+				chip->charge_uah += gap > 10000 ?
-+						    div64_s64(gap, 2) : gap;
-+			} else {
-+				chip->charge_uah += div64_s64(chip->full_uah -
-+							      chip->charge_uah, 4);
-+			}
-+		}
- 
--	power_supply_changed(qg->psy);
-+		/* Debounced empty voltage cutoff (ignore transient load dips) */
-+		cutoff_uv = info->voltage_min_design_uv > 0 ?
-+			    info->voltage_min_design_uv : 3200000;
-+		if (i_avg < 0 && v_now <= cutoff_uv && v_avg <= cutoff_uv) {
-+			if (++chip->empty_count >= QG_EMPTY_CONFIRM_COUNT)
-+				chip->charge_uah = 0;
-+		} else {
-+			chip->empty_count = 0;
-+		}
-+	}
- 
--	return IRQ_HANDLED;
-+	chip->charge_uah = clamp_t(s64, chip->charge_uah, 0, chip->full_uah);
-+	return 0;
- }
- 
--static irqreturn_t qg_good_ocv_irq(int irq, void *data)
-+static int qcom_qg_get_capacity(struct qcom_qg_chip *chip, int *val)
- {
--	struct qcom_qg *qg = data;
-+	int pct, ret;
- 
--	scoped_guard(mutex, &qg->lock)
--		qg_update_ocv(qg);
-+	mutex_lock(&chip->lock);
-+	ret = qcom_qg_fg_update_locked(chip);
-+	if (ret) {
-+		mutex_unlock(&chip->lock);
-+		return ret;
-+	}
-+	pct = clamp_t(int,
-+		      (int)div64_s64(chip->charge_uah * 100 + chip->full_uah / 2,
-+				     chip->full_uah),
-+		      0, 100);
-+	mutex_unlock(&chip->lock);
- 
--	power_supply_changed(qg->psy);
--
--	return IRQ_HANDLED;
-+	*val = pct;
-+	return 0;
- }
- 
--static irqreturn_t qg_batt_missing_irq(int irq, void *data)
-+static struct power_supply *qcom_qg_get_supplier(struct qcom_qg_chip *chip)
- {
--	struct qcom_qg *qg = data;
--	bool present;
-+	struct power_supply *sup;
- 
--	if (!qg_read_battery_present(qg, &present))
--		qg->batt_present = present;
--
--	power_supply_changed(qg->psy);
--
--	return IRQ_HANDLED;
 +	sup = power_supply_get_by_reference(dev_fwnode(chip->dev), "power-supplies");
 +	if (IS_ERR_OR_NULL(sup))
 +		return NULL;
 +	return sup;
- }
- 
--static int qg_get_property(struct power_supply *psy,
--			   enum power_supply_property psp,
--			   union power_supply_propval *val)
++}
++
 +static int qcom_qg_get_status(struct qcom_qg_chip *chip, int *val)
- {
--	struct qcom_qg *qg = power_supply_get_drvdata(psy);
--	int ret;
++{
 +	union power_supply_propval sup_status = { 0 };
 +	union power_supply_propval sup_end = { .intval = 100 };
 +	int i_now = 0, cap = 0, term_ua;
 +	int ret, next;
- 
--	/*
--	 * Not locking the mutex as we can't hold locks across the
--	 * temperature ADC read. No writes here, should be fine.
--	 */
++
 +	term_ua = (chip->batt_info && chip->batt_info->charge_term_current_ua > 0) ?
 +		  chip->batt_info->charge_term_current_ua : QG_DEFAULT_TERM_UA;
- 
--	switch (psp) {
--	case POWER_SUPPLY_PROP_PRESENT:
--		val->intval = qg->batt_present;
--		return 0;
++
 +	ret = power_supply_get_property_from_supplier(chip->batt_psy,
 +						      POWER_SUPPLY_PROP_STATUS,
 +						      &sup_status);
 +	if (!ret && sup_status.intval != POWER_SUPPLY_STATUS_UNKNOWN) {
 +		enum power_supply_property end_prop =
 +			POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
- 
--	case POWER_SUPPLY_PROP_STATUS:
--		if (!qg->batt_present) {
--			val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
--			return 0;
++
 +		power_supply_get_property_from_supplier(chip->batt_psy,
 +							end_prop, &sup_end);
 +		if (sup_status.intval == POWER_SUPPLY_STATUS_CHARGING &&
@@ -1035,35 +1052,37 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +		} else {
 +			next = sup_status.intval;
  		}
--		ret = power_supply_am_i_supplied(psy);
--		if (ret < 0 && ret != -ENODEV)
--			return ret;
--		if (ret > 0)
--			val->intval = POWER_SUPPLY_STATUS_CHARGING;
--		else
--			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
 +		chip->last_status = next;
 +		*val = next;
- 		return 0;
-+	}
++		return 0;
+ 	}
  
--	case POWER_SUPPLY_PROP_HEALTH:
--		return qg_get_health(qg, &val->intval);
+-	*health = POWER_SUPPLY_HEALTH_GOOD;
+-
+-	if (info && qg->vbat_uv) {
+-		if (qg->vbat_uv < info->voltage_min_design_uv)
+-			*health = POWER_SUPPLY_HEALTH_DEAD;
+-		else if (qg->vbat_uv > info->voltage_max_design_uv)
+-			*health = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+-	}
+-
+-	return 0;
+-}
+-
+-static irqreturn_t qg_fifo_done_irq(int irq, void *data)
+-{
+-	struct qcom_qg *qg = data;
+-	int ret;
+-
+-	ret = qg_read_fifo_vbat(qg);
 +	/* Fallback when no charger supplier is linked in DT */
 +	ret = qcom_qg_get_current(chip, QG_LAST_ADC_I_DATA0_REG, &i_now);
-+	if (ret)
+ 	if (ret)
+-		dev_warn_once(qg->dev, "Failed to read FIFO: %d\n", ret);
 +		return ret;
 +	qcom_qg_get_capacity(chip, &cap);
  
--	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
--		if (!qg->batt_present)
--			return -ENODATA;
--		/* Refresh from last ADC register */
--		ret = qg_read_vbat(qg, &qg->vbat_uv);
--		if (ret)
--			return ret;
--		val->intval = qg->vbat_uv;
--		return 0;
+-	power_supply_changed(qg->psy);
 +	if ((chip->last_status == POWER_SUPPLY_STATUS_CHARGING &&
 +	     i_now > QG_CHG_EXIT_UA) || i_now > QG_CHG_ENTER_UA)
 +		next = POWER_SUPPLY_STATUS_CHARGING;
@@ -1075,96 +1094,31 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	else
 +		next = POWER_SUPPLY_STATUS_NOT_CHARGING;
  
--	case POWER_SUPPLY_PROP_CURRENT_NOW:
--		if (!qg->batt_present)
--			return -ENODATA;
--		ret = qg_read_ibat(qg, &qg->ibat_ua);
--		if (ret)
--			return ret;
--		val->intval = qg->ibat_ua;
--		return 0;
+-	return IRQ_HANDLED;
 +	chip->last_status = next;
 +	*val = next;
 +	return 0;
-+}
+ }
  
--	case POWER_SUPPLY_PROP_VOLTAGE_OCV:
--		if (!qg->batt_present)
--			return -ENODATA;
--		if (!qg_ocv_valid(qg))
--			return -ENODATA;
--		val->intval = qg->ocv_uv;
--		return 0;
+-static irqreturn_t qg_good_ocv_irq(int irq, void *data)
 +static int qcom_qg_get_health(struct qcom_qg_chip *chip, int *val)
-+{
+ {
+-	struct qcom_qg *qg = data;
 +	struct power_supply_battery_info *info = chip->batt_info;
 +	union power_supply_propval sup_health = { 0 };
 +	int temp_dc, v_now;
- 
--	case POWER_SUPPLY_PROP_CAPACITY:
--		if (!qg->batt_present)
--			return -ENODATA;
--		return qg_get_capacity(qg, &val->intval);
--
--	case POWER_SUPPLY_PROP_TEMP:
--		if (!qg->batt_present)
--			return -ENODATA;
--		return qg_read_temperature(qg, &val->intval);
--
--	case POWER_SUPPLY_PROP_TECHNOLOGY:
--		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
++
 +	if (!power_supply_get_property_from_supplier(chip->batt_psy,
 +						     POWER_SUPPLY_PROP_HEALTH,
 +						     &sup_health) &&
 +	    sup_health.intval != POWER_SUPPLY_HEALTH_UNKNOWN &&
 +	    sup_health.intval != POWER_SUPPLY_HEALTH_GOOD) {
 +		*val = sup_health.intval;
- 		return 0;
--
--	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
--		if (!qg->batt_info)
--			return -ENODATA;
--		val->intval = qg->batt_info->voltage_max_design_uv;
--		return 0;
--
--	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
--		if (!qg->batt_info)
--			return -ENODATA;
--		val->intval = qg->batt_info->voltage_min_design_uv;
--		return 0;
--
--	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
--		if (!qg->batt_info ||
--		    qg->batt_info->charge_full_design_uah < 0)
--			return -ENODATA;
--		val->intval = qg->batt_info->charge_full_design_uah;
--		return 0;
--
--	case POWER_SUPPLY_PROP_CHARGE_FULL:
--		return qg_get_charge_full(qg, &val->intval);
--
--	case POWER_SUPPLY_PROP_VOLTAGE_AVG: {
--		u16 raw;
--
--		if (!qg->batt_present)
--			return -ENODATA;
--		ret = qg_read16(qg, QG_S2_NORMAL_AVG_V, &raw);
--		if (ret)
--			return ret;
--		val->intval = qg_raw_to_uv(raw);
--		return 0;
- 	}
++		return 0;
++	}
  
--	case POWER_SUPPLY_PROP_CURRENT_AVG: {
--		u16 raw;
--
--		if (!qg->batt_present)
--			return -ENODATA;
--		ret = qg_read16(qg, QG_S2_NORMAL_AVG_I, &raw);
--		if (ret)
--			return ret;
--		val->intval = qg_raw_to_ua(qg, (s16)raw);
--		return 0;
+-	scoped_guard(mutex, &qg->lock)
+-		qg_update_ocv(qg);
 +	if (!qcom_qg_get_temp_dc(chip, &temp_dc)) {
 +		if (info->temp_max != INT_MAX && temp_dc >= info->temp_max * 10) {
 +			*val = POWER_SUPPLY_HEALTH_OVERHEAT;
@@ -1184,10 +1138,9 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +			*val = POWER_SUPPLY_HEALTH_COOL;
 +			return 0;
 +		}
- 	}
++	}
  
--	default:
--		return -EINVAL;
+-	power_supply_changed(qg->psy);
 +	if (!qcom_qg_get_voltage(chip, QG_LAST_ADC_V_DATA0_REG, &v_now)) {
 +		if (info->overvoltage_limit_uv > 0 &&
 +		    v_now >= info->overvoltage_limit_uv) {
@@ -1199,96 +1152,156 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +			*val = POWER_SUPPLY_HEALTH_DEAD;
 +			return 0;
 +		}
- 	}
-+
++	}
+ 
+-	return IRQ_HANDLED;
 +	*val = POWER_SUPPLY_HEALTH_GOOD;
 +	return 0;
  }
  
--static enum power_supply_property qg_properties[] = {
--	POWER_SUPPLY_PROP_PRESENT,
+-static irqreturn_t qg_batt_missing_irq(int irq, void *data)
+-{
+-	struct qcom_qg *qg = data;
+-	bool present;
+-
+-	if (!qg_read_battery_present(qg, &present))
+-		qg->batt_present = present;
+-
+-	power_supply_changed(qg->psy);
+-
+-	return IRQ_HANDLED;
+-}
 +static enum power_supply_property qcom_qg_props[] = {
- 	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_STATUS,
 +	POWER_SUPPLY_PROP_SCOPE,
 +	POWER_SUPPLY_PROP_PRESENT,
- 	POWER_SUPPLY_PROP_HEALTH,
- 	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
 +	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
 +	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
- 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
- 	POWER_SUPPLY_PROP_VOLTAGE_AVG,
- 	POWER_SUPPLY_PROP_VOLTAGE_OCV,
--	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
--	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
- 	POWER_SUPPLY_PROP_CURRENT_NOW,
- 	POWER_SUPPLY_PROP_CURRENT_AVG,
--	POWER_SUPPLY_PROP_CAPACITY,
- 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
- 	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_VOLTAGE_AVG,
++	POWER_SUPPLY_PROP_VOLTAGE_OCV,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CURRENT_AVG,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
 +	POWER_SUPPLY_PROP_CHARGE_NOW,
 +	POWER_SUPPLY_PROP_CAPACITY,
- 	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_TEMP,
 +	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
 +	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
 +	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
- };
++};
  
--static const struct power_supply_desc qg_psy_desc = {
--	.name = "qcom-qg",
--	.type = POWER_SUPPLY_TYPE_BATTERY,
--	.properties = qg_properties,
--	.num_properties = ARRAY_SIZE(qg_properties),
--	.get_property = qg_get_property,
--};
--
--static int qg_get_optional_irq(struct qcom_qg *qg, struct platform_device *pdev,
--			       const char *name, irq_handler_t handler)
+-static int qg_get_property(struct power_supply *psy,
+-			   enum power_supply_property psp,
+-			   union power_supply_propval *val)
 +static int qcom_qg_get_property(struct power_supply *psy,
 +				enum power_supply_property psp,
 +				union power_supply_propval *val)
  {
--	int irq, ret;
+-	struct qcom_qg *qg = power_supply_get_drvdata(psy);
 +	struct qcom_qg_chip *chip = power_supply_get_drvdata(psy);
 +	unsigned int status1;
-+	int ret;
+ 	int ret;
  
--	irq = platform_get_irq_byname_optional(pdev, name);
--	if (irq < 0)
--		return irq;
+-	/*
+-	 * Not locking the mutex as we can't hold locks across the
+-	 * temperature ADC read. No writes here, should be fine.
+-	 */
 +	if (!chip->batt_info)
 +		return -EAGAIN;
  
--	ret = devm_request_threaded_irq(qg->dev, irq, NULL, handler,
--					IRQF_ONESHOT, name, qg);
--	if (ret)
--		return dev_err_probe(qg->dev, ret,
--				     "Failed to request %s IRQ", name);
-+	switch (psp) {
-+	case POWER_SUPPLY_PROP_STATUS:
+ 	switch (psp) {
+-	case POWER_SUPPLY_PROP_PRESENT:
+-		val->intval = qg->batt_present;
+-		return 0;
+-
+ 	case POWER_SUPPLY_PROP_STATUS:
+-		if (!qg->batt_present) {
+-			val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
+-			return 0;
+-		}
+-		ret = power_supply_am_i_supplied(psy);
+-		if (ret < 0 && ret != -ENODEV)
+-			return ret;
+-		if (ret > 0)
+-			val->intval = POWER_SUPPLY_STATUS_CHARGING;
+-		else
+-			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+-		return 0;
+-
+-	case POWER_SUPPLY_PROP_HEALTH:
+-		return qg_get_health(qg, &val->intval);
+-
+-	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+-		if (!qg->batt_present)
+-			return -ENODATA;
+-		/* Refresh from last ADC register */
+-		ret = qg_read_vbat(qg, &qg->vbat_uv);
+-		if (ret)
+-			return ret;
+-		val->intval = qg->vbat_uv;
 +		return qcom_qg_get_status(chip, &val->intval);
 +	case POWER_SUPPLY_PROP_SCOPE:
 +		val->intval = POWER_SUPPLY_SCOPE_SYSTEM;
-+		return 0;
+ 		return 0;
+-
+-	case POWER_SUPPLY_PROP_CURRENT_NOW:
+-		if (!qg->batt_present)
+-			return -ENODATA;
+-		ret = qg_read_ibat(qg, &qg->ibat_ua);
 +	case POWER_SUPPLY_PROP_PRESENT:
 +		ret = regmap_read(chip->regmap, chip->base + QG_STATUS1_REG,
 +				  &status1);
-+		if (ret)
-+			return ret;
+ 		if (ret)
+ 			return ret;
+-		val->intval = qg->ibat_ua;
 +		val->intval = !!(status1 & QG_BATTERY_PRESENT_BIT);
-+		return 0;
+ 		return 0;
+-
+-	case POWER_SUPPLY_PROP_VOLTAGE_OCV:
+-		if (!qg->batt_present)
+-			return -ENODATA;
+-		if (!qg_ocv_valid(qg))
+-			return -ENODATA;
+-		val->intval = qg->ocv_uv;
+-		return 0;
+-
+-	case POWER_SUPPLY_PROP_CAPACITY:
+-		if (!qg->batt_present)
+-			return -ENODATA;
+-		return qg_get_capacity(qg, &val->intval);
+-
+-	case POWER_SUPPLY_PROP_TEMP:
+-		if (!qg->batt_present)
+-			return -ENODATA;
+-		return qg_read_temperature(qg, &val->intval);
+-
 +	case POWER_SUPPLY_PROP_HEALTH:
 +		return qcom_qg_get_health(chip, &val->intval);
-+	case POWER_SUPPLY_PROP_TECHNOLOGY:
+ 	case POWER_SUPPLY_PROP_TECHNOLOGY:
+-		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
 +		val->intval = chip->batt_info->technology != POWER_SUPPLY_TECHNOLOGY_UNKNOWN ?
 +			      chip->batt_info->technology :
 +			      POWER_SUPPLY_TECHNOLOGY_LION;
-+		return 0;
-+	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
+ 		return 0;
+-
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
+-		if (!qg->batt_info)
+-			return -ENODATA;
+-		val->intval = qg->batt_info->voltage_max_design_uv;
 +		val->intval = chip->batt_info->voltage_max_design_uv;
-+		return 0;
-+	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
+ 		return 0;
+-
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
+-		if (!qg->batt_info)
+-			return -ENODATA;
+-		val->intval = qg->batt_info->voltage_min_design_uv;
 +		val->intval = chip->batt_info->voltage_min_design_uv;
-+		return 0;
+ 		return 0;
+-
 +	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 +		return qcom_qg_get_voltage(chip, QG_LAST_ADC_V_DATA0_REG,
 +					   &val->intval);
@@ -1307,10 +1320,27 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	case POWER_SUPPLY_PROP_CURRENT_AVG:
 +		return qcom_qg_get_current(chip, QG_S2_NORMAL_AVG_I_DATA0_REG,
 +					   &val->intval);
-+	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+ 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+-		if (!qg->batt_info ||
+-		    qg->batt_info->charge_full_design_uah < 0)
+-			return -ENODATA;
+-		val->intval = qg->batt_info->charge_full_design_uah;
 +		val->intval = chip->batt_info->charge_full_design_uah;
-+		return 0;
-+	case POWER_SUPPLY_PROP_CHARGE_FULL:
+ 		return 0;
+-
+ 	case POWER_SUPPLY_PROP_CHARGE_FULL:
+-		return qg_get_charge_full(qg, &val->intval);
+-
+-	case POWER_SUPPLY_PROP_VOLTAGE_AVG: {
+-		u16 raw;
+-
+-		if (!qg->batt_present)
+-			return -ENODATA;
+-		ret = qg_read16(qg, QG_S2_NORMAL_AVG_V, &raw);
+-		if (ret)
+-			return ret;
+-		val->intval = qg_raw_to_uv(raw);
+-		return 0;
 +		mutex_lock(&chip->lock);
 +		ret = qcom_qg_fg_update_locked(chip);
 +		val->intval = (int)chip->full_uah;
@@ -1333,10 +1363,11 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +		return ret ? -ENODATA : 0;
 +	default:
 +		return -EINVAL;
-+	}
+ 	}
 +}
  
--	return 0;
+-	case POWER_SUPPLY_PROP_CURRENT_AVG: {
+-		u16 raw;
 +static int qcom_qg_set_property(struct power_supply *psy,
 +				enum power_supply_property psp,
 +				const union power_supply_propval *val)
@@ -1344,7 +1375,14 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	struct qcom_qg_chip *chip = power_supply_get_drvdata(psy);
 +	struct power_supply *sup;
 +	int ret;
-+
+ 
+-		if (!qg->batt_present)
+-			return -ENODATA;
+-		ret = qg_read16(qg, QG_S2_NORMAL_AVG_I, &raw);
+-		if (ret)
+-			return ret;
+-		val->intval = qg_raw_to_ua(qg, (s16)raw);
+-		return 0;
 +	switch (psp) {
 +	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
 +	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
@@ -1359,41 +1397,61 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +		return ret;
 +	default:
 +		return -EINVAL;
-+	}
- }
+ 	}
++}
  
--static void qg_batt_info_cleanup(void *data)
 +static int qcom_qg_property_is_writeable(struct power_supply *psy,
 +					 enum power_supply_property psp)
- {
--	struct qcom_qg *qg = data;
++{
 +	switch (psp) {
 +	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
 +	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
 +	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
 +		return 1;
-+	default:
+ 	default:
+-		return -EINVAL;
 +		return 0;
-+	}
-+}
+ 	}
+ }
  
--	power_supply_put_battery_info(qg->psy, qg->batt_info);
+-static enum power_supply_property qg_properties[] = {
+-	POWER_SUPPLY_PROP_PRESENT,
+-	POWER_SUPPLY_PROP_STATUS,
+-	POWER_SUPPLY_PROP_HEALTH,
+-	POWER_SUPPLY_PROP_TECHNOLOGY,
+-	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+-	POWER_SUPPLY_PROP_VOLTAGE_AVG,
+-	POWER_SUPPLY_PROP_VOLTAGE_OCV,
+-	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
+-	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
+-	POWER_SUPPLY_PROP_CURRENT_NOW,
+-	POWER_SUPPLY_PROP_CURRENT_AVG,
+-	POWER_SUPPLY_PROP_CAPACITY,
+-	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+-	POWER_SUPPLY_PROP_CHARGE_FULL,
+-	POWER_SUPPLY_PROP_TEMP,
+-};
 +static void qcom_qg_external_power_changed(struct power_supply *psy)
 +{
 +	struct qcom_qg_chip *chip = power_supply_get_drvdata(psy);
-+
+ 
+-static const struct power_supply_desc qg_psy_desc = {
+-	.name = "qcom-qg",
+-	.type = POWER_SUPPLY_TYPE_BATTERY,
+-	.properties = qg_properties,
+-	.num_properties = ARRAY_SIZE(qg_properties),
+-	.get_property = qg_get_property,
+-};
 +	mod_delayed_work(system_wq, &chip->monitor_work, 0);
 +	power_supply_changed(psy);
- }
++}
  
--static int qcom_qg_probe(struct platform_device *pdev)
+-static int qg_get_optional_irq(struct qcom_qg *qg, struct platform_device *pdev,
+-			       const char *name, irq_handler_t handler)
+-{
+-	int irq, ret;
 +static void qcom_qg_monitor_work(struct work_struct *work)
- {
--	struct device *dev = &pdev->dev;
--	struct qcom_qg *qg;
--	struct power_supply_config psy_cfg = {};
--	unsigned int perph_type;
--	int ret;
++{
 +	struct qcom_qg_chip *chip = container_of(work, struct qcom_qg_chip,
 +						 monitor_work.work);
 +	union power_supply_propval sup_status = { 0 };
@@ -1406,10 +1464,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +						     &sup_status) &&
 +	    sup_status.intval == POWER_SUPPLY_STATUS_FULL)
 +		chg_full = true;
- 
--	qg = devm_kzalloc_obj(dev, struct qcom_qg);
--	if (!qg)
--		return -ENOMEM;
++
 +	mutex_lock(&chip->lock);
 +	chip->chg_full = chg_full;
 +	prev_cap = chip->last_reported_cap;
@@ -1427,49 +1482,105 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	}
 +	mutex_unlock(&chip->lock);
  
--	qg->dev = dev;
--	mutex_init(&qg->lock);
+-	irq = platform_get_irq_byname_optional(pdev, name);
+-	if (irq < 0)
+-		return irq;
 +	prev_status = chip->last_status;
 +	if (!qcom_qg_get_status(chip, &status) && status != prev_status)
 +		notify = true;
  
--	qg->regmap = dev_get_regmap(dev->parent, NULL);
--	if (!qg->regmap)
--		return dev_err_probe(dev, -ENODEV,
--				     "Failed to get parent regmap");
+-	ret = devm_request_threaded_irq(qg->dev, irq, NULL, handler,
+-					IRQF_ONESHOT, name, qg);
+-	if (ret)
+-		return dev_err_probe(qg->dev, ret,
+-				     "Failed to request %s IRQ", name);
 +	if (notify)
 +		power_supply_changed(chip->batt_psy);
  
--	ret = device_property_read_u32(dev, "reg", &qg->base);
--	if (ret)
--		return dev_err_probe(dev, ret, "Failed to read reg property");
+-	return 0;
 +	schedule_delayed_work(&chip->monitor_work,
 +			      msecs_to_jiffies(QG_POLL_INTERVAL_MS));
-+}
+ }
  
--	ret = regmap_read(qg->regmap, qg->base + QG_PERPH_TYPE, &perph_type);
--	if (ret)
--		return dev_err_probe(dev, ret,
--				     "Failed to read peripheral type");
+-static void qg_batt_info_cleanup(void *data)
 +static irqreturn_t qcom_qg_vbat_irq(int irq, void *data)
-+{
+ {
+-	struct qcom_qg *qg = data;
 +	struct qcom_qg_chip *chip = data;
- 
--	if (perph_type != QG_PERPH_TYPE_VALUE)
--		return dev_err_probe(dev, -ENODEV,
--				     "Unexpected peripheral type: 0x%02x",
--				     perph_type);
++
 +	dev_warn(chip->dev, "Battery low/empty voltage threshold interrupt\n");
 +	mutex_lock(&chip->lock);
 +	qcom_qg_fg_update_locked(chip);
 +	qcom_qg_save_sdam_locked(chip, true);
 +	mutex_unlock(&chip->lock);
  
--	{
--		unsigned int subtype = QG_ADC_IBAT_5A;
+-	power_supply_put_battery_info(qg->psy, qg->batt_info);
++	power_supply_changed(chip->batt_psy);
++	return IRQ_HANDLED;
+ }
+ 
+-static int qcom_qg_probe(struct platform_device *pdev)
++static irqreturn_t qcom_qg_generic_irq(int irq, void *data)
+ {
+-	struct device *dev = &pdev->dev;
+-	struct qcom_qg *qg;
+-	struct power_supply_config psy_cfg = {};
+-	unsigned int perph_type;
+-	int ret;
++	struct qcom_qg_chip *chip = data;
+ 
+-	qg = devm_kzalloc_obj(dev, struct qcom_qg);
+-	if (!qg)
+-		return -ENOMEM;
 +	power_supply_changed(chip->batt_psy);
 +	return IRQ_HANDLED;
 +}
+ 
+-	qg->dev = dev;
+-	mutex_init(&qg->lock);
++static void qcom_qg_config_thresholds(struct qcom_qg_chip *chip)
++{
++	int v_min = chip->batt_info->voltage_min_design_uv;
++	u8 low_raw, empty_raw;
+ 
+-	qg->regmap = dev_get_regmap(dev->parent, NULL);
+-	if (!qg->regmap)
+-		return dev_err_probe(dev, -ENODEV,
+-				     "Failed to get parent regmap");
++	if (v_min <= 0)
++		return;
+ 
+-	ret = device_property_read_u32(dev, "reg", &qg->base);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "Failed to read reg property");
++	low_raw = clamp_t(int, (v_min + 100000) / QG_VBAT_THRESH_STEP_UV,
++			  50, 80);
++	empty_raw = clamp_t(int, max(v_min - 200000, 3000000) /
++			    QG_VBAT_THRESH_STEP_UV, 50, 76);
+ 
+-	ret = regmap_read(qg->regmap, qg->base + QG_PERPH_TYPE, &perph_type);
+-	if (ret)
+-		return dev_err_probe(dev, ret,
+-				     "Failed to read peripheral type");
+-
+-	if (perph_type != QG_PERPH_TYPE_VALUE)
+-		return dev_err_probe(dev, -ENODEV,
+-				     "Unexpected peripheral type: 0x%02x",
+-				     perph_type);
++	regmap_write(chip->regmap, chip->base + QG_VBAT_LOW_THRESHOLD_REG,
++		     low_raw);
++	regmap_write(chip->regmap, chip->base + QG_VBAT_EMPTY_THRESHOLD_REG,
++		     empty_raw);
++}
+ 
+-	{
+-		unsigned int subtype = QG_ADC_IBAT_5A;
++static void qcom_qg_request_optional_irq(struct platform_device *pdev,
++					 struct qcom_qg_chip *chip,
++					 const char *name,
++					 irq_handler_t thread_fn)
++{
++	int irq, ret;
  
 -		ret = regmap_read(qg->regmap, qg->base + QG_PERPH_SUBTYPE_REG, &subtype);
 -		if (ret)
@@ -1477,70 +1588,23 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -		qg->curr_lsb_na = (subtype == QG_ADC_IBAT_5A) ?
 -				  QG_ADC_IBAT_5A_LSB_NA : QG_ADC_IBAT_10A_LSB_NA;
 -	}
-+static irqreturn_t qcom_qg_generic_irq(int irq, void *data)
-+{
-+	struct qcom_qg_chip *chip = data;
++	irq = platform_get_irq_byname_optional(pdev, name);
++	if (irq <= 0)
++		return;
  
 -	ret = qg_read_battery_present(qg, &qg->batt_present);
--	if (ret)
++	ret = devm_request_threaded_irq(chip->dev, irq, NULL, thread_fn,
++					IRQF_ONESHOT, name, chip);
+ 	if (ret)
 -		return dev_err_probe(dev, ret,
 -				     "Failed to read battery presence");
-+	power_supply_changed(chip->batt_psy);
-+	return IRQ_HANDLED;
++		dev_warn(chip->dev, "Failed to request optional IRQ %s: %d\n",
++			 name, ret);
 +}
  
 -	ret = qg_read_ocv(qg, QG_S7_PON_OCV_V, &qg->ocv_uv);
 -	if (ret)
 -		return dev_err_probe(dev, ret, "Failed to read PON OCV");
-+static void qcom_qg_config_thresholds(struct qcom_qg_chip *chip)
-+{
-+	int v_min = chip->batt_info->voltage_min_design_uv;
-+	u8 low_raw, empty_raw;
- 
--	qg->ocv_time = ktime_get_seconds();
-+	if (v_min <= 0)
-+		return;
- 
--	ret = qg_read_vbat(qg, &qg->vbat_uv);
-+	low_raw = clamp_t(int, (v_min + 100000) / QG_VBAT_THRESH_STEP_UV,
-+			  50, 80);
-+	empty_raw = clamp_t(int, max(v_min - 200000, 3000000) /
-+			    QG_VBAT_THRESH_STEP_UV, 50, 76);
-+
-+	regmap_write(chip->regmap, chip->base + QG_VBAT_LOW_THRESHOLD_REG,
-+		     low_raw);
-+	regmap_write(chip->regmap, chip->base + QG_VBAT_EMPTY_THRESHOLD_REG,
-+		     empty_raw);
-+}
-+
-+static void qcom_qg_request_optional_irq(struct platform_device *pdev,
-+					 struct qcom_qg_chip *chip,
-+					 const char *name,
-+					 irq_handler_t thread_fn)
-+{
-+	int irq, ret;
-+
-+	irq = platform_get_irq_byname_optional(pdev, name);
-+	if (irq <= 0)
-+		return;
-+
-+	ret = devm_request_threaded_irq(chip->dev, irq, NULL, thread_fn,
-+					IRQF_ONESHOT, name, chip);
- 	if (ret)
--		return dev_err_probe(dev, ret,
--				     "Failed to read battery voltage");
-+		dev_warn(chip->dev, "Failed to request optional IRQ %s: %d\n",
-+			 name, ret);
-+}
- 
--	qg->batt_therm = devm_iio_channel_get(dev, "batt-therm");
--	if (IS_ERR(qg->batt_therm)) {
--		ret = PTR_ERR(qg->batt_therm);
--		if (ret == -EPROBE_DEFER)
--			return ret;
--		dev_dbg(dev, "No batt-therm IIO channel: %d\n", ret);
--		qg->batt_therm = NULL;
--	}
 +static const struct power_supply_desc batt_psy_desc = {
 +	.name = "qcom_qg",
 +	.type = POWER_SUPPLY_TYPE_BATTERY,
@@ -1555,6 +1619,40 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	.external_power_changed = qcom_qg_external_power_changed,
 +};
  
+-	qg->ocv_time = ktime_get_seconds();
++static int qcom_qg_probe(struct platform_device *pdev)
++{
++	struct qcom_qg_chip *chip;
++	struct power_supply_config psy_cfg = {};
++	unsigned int subtype;
++	int ret;
+ 
+-	ret = qg_read_vbat(qg, &qg->vbat_uv);
+-	if (ret)
+-		return dev_err_probe(dev, ret,
+-				     "Failed to read battery voltage");
++	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
++	if (!chip)
++		return -ENOMEM;
+ 
+-	qg->batt_therm = devm_iio_channel_get(dev, "batt-therm");
+-	if (IS_ERR(qg->batt_therm)) {
+-		ret = PTR_ERR(qg->batt_therm);
+-		if (ret == -EPROBE_DEFER)
+-			return ret;
+-		dev_dbg(dev, "No batt-therm IIO channel: %d\n", ret);
+-		qg->batt_therm = NULL;
+-	}
++	chip->dev = &pdev->dev;
++	chip->last_temp_dc = QG_DEFAULT_TEMP_DC;
++	chip->last_status = POWER_SUPPLY_STATUS_UNKNOWN;
++	mutex_init(&chip->lock);
++
++	chip->regmap = dev_get_regmap(chip->dev->parent, NULL);
++	if (!chip->regmap)
++		return dev_err_probe(chip->dev, -ENODEV,
++				     "Failed to locate the regmap\n");
+ 
 -	qg->sdam = devm_nvmem_device_get(dev, NULL);
 -	if (IS_ERR(qg->sdam)) {
 -		ret = PTR_ERR(qg->sdam);
@@ -1563,51 +1661,29 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -		dev_dbg(dev, "No SDAM nvmem device: %d\n", ret);
 -		qg->sdam = NULL;
 -	}
-+static int qcom_qg_probe(struct platform_device *pdev)
-+{
-+	struct qcom_qg_chip *chip;
-+	struct power_supply_config psy_cfg = {};
-+	unsigned int subtype;
-+	int ret;
- 
--	psy_cfg.drv_data = qg;
--	psy_cfg.fwnode = dev_fwnode(dev);
-+	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
-+	if (!chip)
-+		return -ENOMEM;
- 
--	qg->psy = devm_power_supply_register(dev, &qg_psy_desc, &psy_cfg);
--	if (IS_ERR(qg->psy))
--		return dev_err_probe(dev, PTR_ERR(qg->psy),
--				     "Failed to register power supply");
-+	chip->dev = &pdev->dev;
-+	chip->last_temp_dc = QG_DEFAULT_TEMP_DC;
-+	chip->last_status = POWER_SUPPLY_STATUS_UNKNOWN;
-+	mutex_init(&chip->lock);
- 
--	ret = power_supply_get_battery_info(qg->psy, &qg->batt_info);
--	if (ret)
--		return dev_err_probe(dev, ret, "Failed to get battery info");
-+	chip->regmap = dev_get_regmap(chip->dev->parent, NULL);
-+	if (!chip->regmap)
-+		return dev_err_probe(chip->dev, -ENODEV,
-+				     "Failed to locate the regmap\n");
- 
--	ret = devm_add_action_or_reset(dev, qg_batt_info_cleanup, qg);
 +	ret = device_property_read_u32(chip->dev, "reg", &chip->base);
 +	if (ret < 0)
 +		return dev_err_probe(chip->dev, ret,
 +				     "Couldn't read base address\n");
-+
+ 
+-	psy_cfg.drv_data = qg;
+-	psy_cfg.fwnode = dev_fwnode(dev);
 +	ret = regmap_read(chip->regmap, chip->base + QG_PERPH_SUBTYPE_REG,
 +			  &subtype);
 +	if (ret < 0)
 +		return dev_err_probe(chip->dev, ret,
 +				     "Couldn't read QG peripheral subtype\n");
-+
+ 
+-	qg->psy = devm_power_supply_register(dev, &qg_psy_desc, &psy_cfg);
+-	if (IS_ERR(qg->psy))
+-		return dev_err_probe(dev, PTR_ERR(qg->psy),
+-				     "Failed to register power supply");
 +	chip->curr_lsb_na = (subtype == QG_ADC_IBAT_5A) ?
 +			    QG_ADC_IBAT_5A_LSB_NA : QG_ADC_IBAT_10A_LSB_NA;
-+
+ 
+-	ret = power_supply_get_battery_info(qg->psy, &qg->batt_info);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "Failed to get battery info");
 +	chip->batt_therm_chan = devm_iio_channel_get(chip->dev, "batt-therm");
 +	if (IS_ERR(chip->batt_therm_chan))
 +		return dev_err_probe(chip->dev, PTR_ERR(chip->batt_therm_chan),
@@ -1617,7 +1693,8 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	if (IS_ERR(chip->sdam))
 +		return dev_err_probe(chip->dev, PTR_ERR(chip->sdam),
 +				     "Couldn't get SDAM nvmem device\n");
-+
+ 
+-	ret = devm_add_action_or_reset(dev, qg_batt_info_cleanup, qg);
 +	ret = devm_delayed_work_autocancel(chip->dev, &chip->monitor_work,
 +					   qcom_qg_monitor_work);
  	if (ret)
@@ -1637,28 +1714,18 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	if (IS_ERR(chip->batt_psy))
 +		return dev_err_probe(chip->dev, PTR_ERR(chip->batt_psy),
 +				     "Failed to register power supply\n");
- 
--	ret = qg_get_optional_irq(qg, pdev, "batt-missing",
--				  qg_batt_missing_irq);
--	if (ret && ret != -ENXIO)
--		return ret;
++
 +	ret = power_supply_get_battery_info(chip->batt_psy, &chip->batt_info);
 +	if (ret)
 +		return dev_err_probe(chip->dev, ret,
 +				     "Failed to get battery info\n");
- 
--	platform_set_drvdata(pdev, qg);
++
 +	qcom_qg_config_thresholds(chip);
- 
--	dev_dbg(dev, "QG: batt=%s OCV=%u uV VBAT=%u uV\n",
--		qg->batt_present ? "present" : "absent",
--		qg->ocv_uv, qg->vbat_uv);
++
 +	mutex_lock(&chip->lock);
 +	qcom_qg_fg_init_locked(chip);
 +	mutex_unlock(&chip->lock);
- 
--	return 0;
--}
++
 +	qcom_qg_request_optional_irq(pdev, chip, "vbat-low",
 +				     qcom_qg_vbat_irq);
 +	qcom_qg_request_optional_irq(pdev, chip, "vbat-empty",
@@ -1668,33 +1735,47 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	qcom_qg_request_optional_irq(pdev, chip, "good-ocv",
 +				     qcom_qg_generic_irq);
  
--static int qcom_qg_suspend(struct device *dev)
--{
--	struct qcom_qg *qg = dev_get_drvdata(dev);
+-	ret = qg_get_optional_irq(qg, pdev, "batt-missing",
+-				  qg_batt_missing_irq);
+-	if (ret && ret != -ENXIO)
+-		return ret;
 +	platform_set_drvdata(pdev, chip);
  
--	/*
--	 * The QG hardware FSM will automatically transition to sleep
--	 * states (S3) and measure OCV. Nothing special is needed here
--	 * beyond ensuring we pick up the new OCV on resume.
--	 */
--	dev_dbg(qg->dev, "Suspending, last OCV=%u uV\n", qg->ocv_uv);
+-	platform_set_drvdata(pdev, qg);
+-
+-	dev_dbg(dev, "QG: batt=%s OCV=%u uV VBAT=%u uV\n",
+-		qg->batt_present ? "present" : "absent",
+-		qg->ocv_uv, qg->vbat_uv);
 +	schedule_delayed_work(&chip->monitor_work,
 +			      msecs_to_jiffies(QG_POLL_INTERVAL_MS));
  
  	return 0;
  }
  
--static int qcom_qg_resume(struct device *dev)
+-static int qcom_qg_suspend(struct device *dev)
 +static void qcom_qg_save_state(struct qcom_qg_chip *chip)
  {
 -	struct qcom_qg *qg = dev_get_drvdata(dev);
+-
+-	/*
+-	 * The QG hardware FSM will automatically transition to sleep
+-	 * states (S3) and measure OCV. Nothing special is needed here
+-	 * beyond ensuring we pick up the new OCV on resume.
+-	 */
+-	dev_dbg(qg->dev, "Suspending, last OCV=%u uV\n", qg->ocv_uv);
+-
+-	return 0;
 +	mutex_lock(&chip->lock);
 +	qcom_qg_fg_update_locked(chip);
 +	qcom_qg_save_sdam_locked(chip, true);
 +	mutex_unlock(&chip->lock);
-+}
+ }
  
+-static int qcom_qg_resume(struct device *dev)
++static void qcom_qg_remove(struct platform_device *pdev)
+ {
+-	struct qcom_qg *qg = dev_get_drvdata(dev);
+-
 -	/*
 -	 * After resume, the hardware may have measured a good OCV during
 -	 * the sleep state. Check for it and update our cached value.
@@ -1702,22 +1783,20 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 -	 */
 -	scoped_guard(mutex, &qg->lock)
 -		qg_update_ocv(qg);
-+static void qcom_qg_remove(struct platform_device *pdev)
-+{
-+	struct qcom_qg_chip *chip = platform_get_drvdata(pdev);
- 
+-
 -	qg_read_vbat(qg, &qg->vbat_uv);
-+	qcom_qg_save_state(chip);
-+}
++	struct qcom_qg_chip *chip = platform_get_drvdata(pdev);
  
 -	dev_dbg(qg->dev, "Resumed, OCV=%u uV VBAT=%u uV\n",
 -		qg->ocv_uv, qg->vbat_uv);
++	qcom_qg_save_state(chip);
++}
+ 
+-	power_supply_changed(qg->psy);
 +static void qcom_qg_shutdown(struct platform_device *pdev)
 +{
 +	struct qcom_qg_chip *chip = platform_get_drvdata(pdev);
  
--	power_supply_changed(qg->psy);
--
 -	return 0;
 +	cancel_delayed_work_sync(&chip->monitor_work);
 +	qcom_qg_save_state(chip);
