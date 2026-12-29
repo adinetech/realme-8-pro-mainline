@@ -724,6 +724,17 @@ def main():
 
             # Start SuperVOOC / VOOC session on DCP wall brick
             mode = "handshake"
+            write_state({
+                "ts": int(time.time()),
+                "mode": "handshake",
+                "enabled": True,
+                "plugged": True,
+                "soc": soc,
+                "vbat_mv": vbat_mv,
+                "ibat_ma": ibat_ma,
+                "pbat_w": round(vbat_mv * ibat_ma / 1e6, 2),
+                "tbat_c": tbat_c,
+            })
             log_msg(f"DCP wall brick detected (SOC={soc}%, Tbat={tbat_c}C) -> probing RT5125 SuperVOOC")
             pm_icl_lowered_by_us = True
             hw.wake_mcu_and_switch(reset_brick=True)
@@ -766,13 +777,18 @@ def main():
                     last_arm_t = now
                     vbus_mv = rd_int(PM_DIR + "/voltage_now") // 1000
                     if vbus_mv >= 7600:
-                        hw.cp_arm_2to1()
-                        cp_armed = True
-                        vooc_retries = 0
-                        mode = "active"
-                        log_msg(f"VBUS={vbus_mv}mV -> armed SC8541 2:1 (0x0f=0x12)!")
+                        try:
+                            hw.cp_arm_2to1()
+                            cp_armed = True
+                            vooc_retries = 0
+                            mode = "active"
+                            log_msg(f"VBUS={vbus_mv}mV -> armed SC8541 2:1 (0x0f=0x12)!")
+                        except OSError as e:
+                            log_msg(f"WARN SC8541 arm retry (i2c-5 busy): {e}")
 
-                # Periodic safety + live config reload + SC8541 WDT kick (1.0 s while active)
+                # Periodic SPMI-only safety + live config reload (1.0 s).
+                # IMPORTANT: Never touch i2c-5 (SC8541) here while RT5125 is active —
+                # RT5125 shares i2c-5 and only releases SCL during 0x58 (ALLOW_READING_IIC)!
                 if (now - last_tel_t) >= 1.0:
                     last_tel_t = now
                     try:
@@ -788,17 +804,9 @@ def main():
                         break
 
                     if cp_armed:
-                        vbus_mv = rd_int(PM_DIR + "/voltage_now") // 1000
                         vbat_mv = rd_int(QG_DIR + "/voltage_now") // 1000
-                        ibat_ma = rd_int(QG_DIR + "/current_now") // 1000
                         soc = rd_int(QG_DIR + "/capacity")
-                        tbat_dc = rd_int(QG_DIR + "/temp")
-                        tbat_c = round(tbat_dc / 10.0, 1)
-
-                        hw.cp_kick_wdt(bool(cfg["wdt_enable"]))
-                        tel = hw.cp_read_tdie_ibus()
-                        tdie_c = tel["tdie_c"]
-                        pbat_w = round(vbat_mv * ibat_ma / 1e6, 2)
+                        tbat_c = round(rd_int(QG_DIR + "/temp") / 10.0, 1)
 
                         if vbat_mv >= int(cfg["vbat_hard_mv"]):
                             cv_done_latched = True
@@ -808,39 +816,10 @@ def main():
                             cv_done_latched = True
                             stop_vooc(f"soc_exit={soc}% (limit={eff_soc_exit}%)", "cv_handoff")
                             break
-                        if tbat_c >= float(cfg["tbat_exit_c"]) or tdie_c >= float(cfg["tdie_exit_c"]):
+                        if tbat_c >= float(cfg["tbat_exit_c"]):
                             thermal_hold = True
-                            stop_vooc(f"thermal Tbat={tbat_c}C TDIE={tdie_c}C", "thermal_hold")
+                            stop_vooc(f"thermal Tbat={tbat_c}C", "thermal_hold")
                             break
-
-                        lvl = compute_level(tbat_c, tdie_c)
-                        write_state({
-                            "ts": int(time.time()),
-                            "mode": "active",
-                            "enabled": True,
-                            "plugged": True,
-                            "protocol": "SVOOC" if is_svooc else "VOOC",
-                            "adapter_id": f"0x{adapter_id:02x}" if adapter_id is not None else None,
-                            "thermal_tier": thermal_tier,
-                            "target_level": lvl,
-                            "target_ma": LEVEL_TO_MA.get(lvl, 0),
-                            "vbus_mv": tel["vbus_mv"] or vbus_mv,
-                            "ibus_ma": tel["ibus_ma"],
-                            "vbat_mv": vbat_mv,
-                            "ibat_ma": ibat_ma,
-                            "pbat_w": pbat_w,
-                            "tdie_c": tdie_c,
-                            "tbat_c": tbat_c,
-                            "soc": soc,
-                        })
-                        if (now - last_log_t) >= 10.0:
-                            last_log_t = now
-                            log_msg(
-                                f"ACTIVE adapter=0x{adapter_id:02x} lvl={lvl}({LEVEL_TO_MA.get(lvl)}mA) "
-                                f"VBUS={tel['vbus_mv'] or vbus_mv}mV IBUS={tel['ibus_ma']}mA "
-                                f"VBAT={vbat_mv}mV IBAT={ibat_ma}mA Pbat={pbat_w}W "
-                                f"TDIE={tdie_c}C Tbat={tbat_c}C SOC={soc}%"
-                            )
 
                 # Poll RT5125 DATA (tlmm 116) for rising edge
                 if gpio_get(hw.data) != 1:
@@ -860,15 +839,21 @@ def main():
                     adapter_id = pkt
                     if pkt in SVOOC_ADAPTER_IDS:
                         is_svooc = True
-                        hw.cp_init_svooc(bool(cfg["wdt_enable"]))
-                        log_msg(f"SVOOC adapter detected (id=0x{pkt:02x}) -> SC8541 2:1 initialized")
+                        try:
+                            hw.cp_init_svooc(bool(cfg["wdt_enable"]))
+                            log_msg(f"SVOOC adapter detected (id=0x{pkt:02x}) -> SC8541 2:1 initialized")
+                        except OSError as e:
+                            log_msg(f"WARN SC8541 init failed (i2c-5 busy): {e}")
                     elif pkt in VOOC_ADAPTER_IDS:
                         is_svooc = False
-                        hw.cp_init_vooc_1to1(bool(cfg["wdt_enable"]))
-                        hw.cp_arm_1to1()
-                        cp_armed = True
-                        mode = "active"
-                        log_msg(f"VOOC 1:1 adapter detected (id=0x{pkt:02x}) -> SC8541 1:1 armed")
+                        try:
+                            hw.cp_init_vooc_1to1(bool(cfg["wdt_enable"]))
+                            hw.cp_arm_1to1()
+                            cp_armed = True
+                            mode = "active"
+                            log_msg(f"VOOC 1:1 adapter detected (id=0x{pkt:02x}) -> SC8541 1:1 armed")
+                        except OSError as e:
+                            log_msg(f"WARN SC8541 1:1 init failed (i2c-5 busy): {e}")
                     else:
                         log_msg(f"Unknown VOOC adapter id=0x{pkt:02x}")
                 elif expect_fw_ver:
@@ -897,9 +882,15 @@ def main():
                     tbat_c = round(rd_int(QG_DIR + "/temp") / 10.0, 1)
                     ret_info = soc_temp_reply_byte(soc, tbat_c)
                     raw_7bit = True
-                elif pkt == 0x58:  # VOOC_NOTIFY_ALLOW_READING_IIC
+                elif pkt == 0x58:  # VOOC_NOTIFY_ALLOW_READING_IIC (only safe i2c-5 window!)
                     tbat_dc = rd_int(QG_DIR + "/temp")
+                    tbat_c = round(tbat_dc / 10.0, 1)
                     soc = rd_int(QG_DIR + "/capacity")
+                    vbat_mv = rd_int(QG_DIR + "/voltage_now") // 1000
+                    ibat_ma = rd_int(QG_DIR + "/current_now") // 1000
+                    vbus_pm = rd_int(PM_DIR + "/voltage_now") // 1000
+                    pbat_w = round(vbat_mv * ibat_ma / 1e6, 2)
+
                     hw.rt_write_temp_soc(tbat_dc, soc)
                     if not pm_inhibited_by_us:
                         try:
@@ -907,8 +898,44 @@ def main():
                             pm_inhibited_by_us = True
                         except OSError:
                             pass
+                    if cp_armed:
+                        hw.cp_kick_wdt(bool(cfg["wdt_enable"]))
                     tel = hw.cp_read_tdie_ibus()
-                    ret_info = compute_level(round(tbat_dc / 10.0, 1), tel["tdie_c"])
+                    tdie_c = tel["tdie_c"]
+                    if tdie_c >= float(cfg["tdie_exit_c"]):
+                        hw.send_reply(0x02)
+                        thermal_hold = True
+                        stop_vooc(f"thermal TDIE={tdie_c}C", "thermal_hold")
+                        break
+                    ret_info = compute_level(tbat_c, tdie_c)
+                    if cp_armed:
+                        write_state({
+                            "ts": int(time.time()),
+                            "mode": "active",
+                            "enabled": True,
+                            "plugged": True,
+                            "protocol": "SVOOC" if is_svooc else "VOOC",
+                            "adapter_id": f"0x{adapter_id:02x}" if adapter_id is not None else None,
+                            "thermal_tier": thermal_tier,
+                            "target_level": ret_info,
+                            "target_ma": LEVEL_TO_MA.get(ret_info, 0),
+                            "vbus_mv": tel["vbus_mv"] or vbus_pm,
+                            "ibus_ma": tel["ibus_ma"],
+                            "vbat_mv": vbat_mv,
+                            "ibat_ma": ibat_ma,
+                            "pbat_w": pbat_w,
+                            "tdie_c": tdie_c,
+                            "tbat_c": tbat_c,
+                            "soc": soc,
+                        })
+                        if (last_pkt_t - last_log_t) >= 10.0:
+                            last_log_t = last_pkt_t
+                            log_msg(
+                                f"ACTIVE adapter=0x{adapter_id:02x} lvl={ret_info}({LEVEL_TO_MA.get(ret_info)}mA) "
+                                f"VBUS={tel['vbus_mv'] or vbus_pm}mV IBUS={tel['ibus_ma']}mA "
+                                f"VBAT={vbat_mv}mV IBAT={ibat_ma}mA Pbat={pbat_w}W "
+                                f"TDIE={tdie_c}C Tbat={tbat_c}C SOC={soc}%"
+                            )
                 elif pkt in (0x54, 0x59, 0x5A, 0x5C, 0x5D):
                     hw.send_reply(0x02)
                     if pkt == 0x5A:

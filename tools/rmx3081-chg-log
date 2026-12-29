@@ -92,7 +92,12 @@ def detect_protocol(sc_mode, vbus_mv):
 
 
 def is_plugged():
-    return rd_int(PM_DIR + "/online") == 1 or rd_int(SC_DIR + "/online") == 1
+    if rd_int(PM_DIR + "/online") == 1:
+        return True
+    vst = rd_json(VOOC_STATE)
+    if vst.get("mode") in ("handshake", "active"):
+        return True
+    return rd_int(SC_DIR + "/online") == 1
 
 
 def prune_old_sessions():
@@ -175,15 +180,24 @@ def main():
                     chg_full_mah = rd_int(QG_DIR + "/charge_full") // 1000
                     tpmic_c = round(rd_int(pmic_tz) / 1000.0, 1) if pmic_tz else 0.0
 
-                    sc_mode = rd(SC_DIR + "/mode", "none")
-                    sc_vbus_mv = rd_int(SC_DIR + "/voltage_now") // 1000
-                    sc_ibus_ma = rd_int(SC_DIR + "/current_now") // 1000
-                    tdie_c = round(rd_int(SC_DIR + "/temp") / 10.0, 1) if os.path.isdir(SC_DIR) else 0.0
-
+                    vst = rd_json(VOOC_STATE)
+                    vooc_busy = vst.get("mode") in ("handshake", "active")
                     pm_vbus_mv = rd_int(PM_DIR + "/voltage_now") // 1000
                     pm_ibus_ma = rd_int(PM_DIR + "/current_now") // 1000
-                    vbus_mv = sc_vbus_mv if sc_mode in ("2to1", "1to1") and sc_vbus_mv > 1000 else pm_vbus_mv
-                    ibus_ma = sc_ibus_ma if sc_mode in ("2to1", "1to1") and sc_ibus_ma > 0 else pm_ibus_ma
+
+                    if vooc_busy:
+                        # Avoid i2c-5 reads while RT5125 owns the bus; reuse its 0x58 telemetry.
+                        sc_mode = "2to1" if vst.get("protocol") == "SVOOC" else "1to1"
+                        vbus_mv = int(vst.get("vbus_mv") or pm_vbus_mv)
+                        ibus_ma = int(vst.get("ibus_ma") or pm_ibus_ma)
+                        tdie_c = float(vst.get("tdie_c") or 0.0)
+                    else:
+                        sc_mode = rd(SC_DIR + "/mode", "none")
+                        sc_vbus_mv = rd_int(SC_DIR + "/voltage_now") // 1000
+                        sc_ibus_ma = rd_int(SC_DIR + "/current_now") // 1000
+                        tdie_c = round(rd_int(SC_DIR + "/temp") / 10.0, 1) if os.path.isdir(SC_DIR) else 0.0
+                        vbus_mv = sc_vbus_mv if sc_mode in ("2to1", "1to1") and sc_vbus_mv > 1000 else pm_vbus_mv
+                        ibus_ma = sc_ibus_ma if sc_mode in ("2to1", "1to1") and sc_ibus_ma > 0 else pm_ibus_ma
 
                     proto = detect_protocol(sc_mode, vbus_mv)
 
