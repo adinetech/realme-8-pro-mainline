@@ -250,17 +250,17 @@ fi
 [ -w /sys/class/remoteproc/remoteproc0/state ] && echo start > /sys/class/remoteproc/remoteproc0/state 2>/dev/null || true
 [ -w /sys/class/remoteproc/remoteproc1/state ] && echo start > /sys/class/remoteproc/remoteproc1/state 2>/dev/null || true
 
-# 4. Primary rootfs: internal UFS userdata (/dev/disk/by-partlabel/userdata -> /dev/sda10)
+# 4. Primary rootfs: internal UFS (dual-boot PARTLABEL=ubuntu, then userdata, then /dev/sda10)
 BOOTED=0
-USERDATA_DEV=/dev/disk/by-partlabel/userdata
-[ -b "$USERDATA_DEV" ] || USERDATA_DEV=/dev/sda10
-if [ -b "$USERDATA_DEV" ] && mount -o rw,relatime "$USERDATA_DEV" /sysroot 2>/dev/null; then
-  if [ -x /sysroot/sbin/init ]; then
-    BOOTED=1
-  else
+for ROOT_CAND in /dev/disk/by-partlabel/ubuntu /dev/disk/by-partlabel/userdata /dev/sda10; do
+  if [ -b "$ROOT_CAND" ] && mount -o rw,relatime "$ROOT_CAND" /sysroot 2>/dev/null; then
+    if [ -x /sysroot/sbin/init ]; then
+      BOOTED=1
+      break
+    fi
     umount /sysroot 2>/dev/null || true
   fi
-fi
+done
 
 # Fallback rootfs: microSD (/dev/mmcblk2p1 root or /dev/mmcblk2p1/ubuntu)
 if [ "$BOOTED" = "0" ]; then
