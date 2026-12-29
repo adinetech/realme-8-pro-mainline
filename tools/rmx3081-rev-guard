@@ -11,6 +11,7 @@ import signal
 import time
 
 CONFIG_PATH = pathlib.Path("/etc/rmx3081/rev-charge.json")
+PORT_TYPE_PATH = pathlib.Path("/sys/class/typec/port0/port_type")
 ROLE_PATH = pathlib.Path("/sys/class/typec/port0/power_role")
 VBUS_DEV_GLOB = "/sys/devices/platform/soc@0/c440000.spmi/spmi-0/0-00/*usb-vbus-regulator*"
 LOG_PATH = pathlib.Path("/tmp/rev_guard.log")
@@ -278,6 +279,10 @@ def main():
                         f"(soc={soc}% vbat={vbat_mv:.0f}mV tbat={tbat_c:.1f}C tpmic={tpmic_c:.1f}C) -> source"
                     )
                     try:
+                        wr(PORT_TYPE_PATH, "source")
+                    except Exception:
+                        pass
+                    try:
                         wr(ROLE_PATH, "source")
                     except Exception as e:
                         log(f"ERROR writing source: {e}")
@@ -313,6 +318,10 @@ def main():
                 log(f"{hard_reason} -> sink{suffix}")
                 cp_otg.disable()
                 try:
+                    wr(PORT_TYPE_PATH, "dual")
+                except Exception:
+                    pass
+                try:
                     wr(ROLE_PATH, "sink")
                 except Exception as e:
                     log(f"ERROR writing sink: {e}")
@@ -340,6 +349,10 @@ def main():
                 else:
                     log(f"THROTTLE PAUSE ({soft_reason}, at {cur_ma}mA) -> sink for {cfg['soft_cooldown_s']}s")
                     cp_otg.disable()
+                    try:
+                        wr(PORT_TYPE_PATH, "dual")
+                    except Exception:
+                        pass
                     try:
                         wr(ROLE_PATH, "sink")
                     except Exception as e:

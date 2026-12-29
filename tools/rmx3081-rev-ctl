@@ -6,6 +6,7 @@ import pathlib
 import sys
 
 CONFIG_PATH = pathlib.Path("/etc/rmx3081/rev-charge.json")
+PORT_TYPE_PATH = pathlib.Path("/sys/class/typec/port0/port_type")
 ROLE_PATH = pathlib.Path("/sys/class/typec/port0/power_role")
 VBUS_DEV_GLOB = "/sys/devices/platform/soc@0/c440000.spmi/spmi-0/0-00/*usb-vbus-regulator*"
 LOG_PATH = pathlib.Path("/tmp/rev_guard.log")
@@ -39,6 +40,7 @@ def save_cfg(cfg):
 
 def status():
     lp = find_limit()
+    ptype = rd(PORT_TYPE_PATH, "unknown")
     role = rd(ROLE_PATH, "unknown")
     soc = rd("/sys/class/power_supply/qcom_qg/capacity", "?")
     vbat = int(rd("/sys/class/power_supply/qcom_qg/voltage_now", "0")) / 1000.0
@@ -46,6 +48,7 @@ def status():
     ibat = int(rd("/sys/class/power_supply/qcom_qg/current_now", "0")) / 1000.0
     tbat = int(rd("/sys/class/power_supply/qcom_qg/temp", "0")) / 10.0
     lim = f"{int(rd(lp, '0')) // 1000} mA" if lp else "unavailable (needs layer14i)"
+    print(f"port_type:    {ptype}")
     print(f"power_role:   {role}")
     print(f"otg_limit:    {lim}")
     print(f"battery:      {soc}%  vbat={vbat:.0f}mV  ocv={ocv:.0f}mV  sag={ocv-vbat:.0f}mV  ibat={ibat:.0f}mA  tbat={tbat:.1f}C")
@@ -57,8 +60,9 @@ def usage():
     print(
         "Usage: rmx3081-rev-ctl <cmd>\n"
         "  status                  Show live role, OTG limit, battery, and config\n"
-        "  on | source             Enable reverse charging (power_role=source)\n"
-        "  off | sink              Stop reverse charging (power_role=sink)\n"
+        "  on | source             Force reverse charging (port_type=source, Rp)\n"
+        "  off | auto              Restore normal dual-role USB-C (port_type=dual)\n"
+        "  sink                    Force sink-only USB-C (port_type=sink, Rd)\n"
         "  limit <mA>              Set live OTG limit (500..3000 mA, 500 mA steps)\n"
         "  set <key> <value>       Update /etc/rmx3081/rev-charge.json (live reload)\n"
         "  log [n]                 Tail /tmp/rev_guard.log"
@@ -73,11 +77,26 @@ def main():
     if cmd == "status":
         status()
     elif cmd in ("on", "source"):
-        ROLE_PATH.write_text("source\n")
-        print("power_role -> source")
-    elif cmd in ("off", "sink"):
-        ROLE_PATH.write_text("sink\n")
-        print("power_role -> sink")
+        PORT_TYPE_PATH.write_text("source\n")
+        try:
+            ROLE_PATH.write_text("source\n")
+        except OSError:
+            pass
+        print("port_type -> source (forced Rp powerbank mode)")
+    elif cmd in ("off", "auto"):
+        PORT_TYPE_PATH.write_text("dual\n")
+        try:
+            ROLE_PATH.write_text("sink\n")
+        except OSError:
+            pass
+        print("port_type -> dual (normal auto USB-C)")
+    elif cmd == "sink":
+        PORT_TYPE_PATH.write_text("sink\n")
+        try:
+            ROLE_PATH.write_text("sink\n")
+        except OSError:
+            pass
+        print("port_type -> sink (forced Rd sink-only mode)")
     elif cmd == "limit" and len(sys.argv) == 3:
         lp = find_limit()
         if not lp:

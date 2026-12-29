@@ -914,6 +914,9 @@ def render_controls(w, h, sx, sy):
         if v == "auto":
             wr(TYPEC_PORT_TYPE, "dual")
         else:
+            # Force CC port_type (Rp=source / Rd=sink) so DRP partners (phones,
+            # MacBooks) negotiate as sink reliably, plus live PR_Swap if attached.
+            wr(TYPEC_PORT_TYPE, v)
             wr(TYPEC_POWER_ROLE, v)
         update_conf("usb_mode", v)
         set_toast(f"usb → {v}")
@@ -921,7 +924,7 @@ def render_controls(w, h, sx, sy):
     draw_row(
         1335, "usb type-c mode (saved)",
         [("auto", "auto"), ("sink", "sink"), ("source", "source")],
-        lambda v: (pt == "dual" if v == "auto" else (pt != "dual" and pr == v)),
+        lambda v: (pt == "dual" if v == "auto" else pt == v),
         set_usb_mode,
     )
 
