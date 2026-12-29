@@ -78,24 +78,17 @@ def main():
         status()
     elif cmd in ("on", "source"):
         PORT_TYPE_PATH.write_text("source\n")
-        try:
-            ROLE_PATH.write_text("source\n")
-        except OSError:
-            pass
-        print("port_type -> source (forced Rp powerbank mode)")
+        print("port_type -> source (forced Rp powerbank mode; ~1.5 s re-attach)")
     elif cmd in ("off", "auto"):
         PORT_TYPE_PATH.write_text("dual\n")
-        try:
-            ROLE_PATH.write_text("sink\n")
-        except OSError:
-            pass
+        if "[source]" in rd(ROLE_PATH):
+            try:
+                ROLE_PATH.write_text("sink\n")
+            except OSError:
+                pass
         print("port_type -> dual (normal auto USB-C)")
     elif cmd == "sink":
         PORT_TYPE_PATH.write_text("sink\n")
-        try:
-            ROLE_PATH.write_text("sink\n")
-        except OSError:
-            pass
         print("port_type -> sink (forced Rd sink-only mode)")
     elif cmd == "limit" and len(sys.argv) == 3:
         lp = find_limit()

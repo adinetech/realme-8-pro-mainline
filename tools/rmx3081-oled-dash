@@ -913,16 +913,26 @@ def render_controls(w, h, sx, sy):
     def set_usb_mode(v):
         if v == "auto":
             wr(TYPEC_PORT_TYPE, "dual")
+            # tcpm_port_type_set(dual) does not reset an active source role;
+            # request a live PR_Swap to sink if currently sourcing.
+            if parse_active_bracket(rd(TYPEC_POWER_ROLE)) == "source":
+                try:
+                    with open(TYPEC_POWER_ROLE, "w") as f:
+                        f.write("sink\n")
+                except OSError:
+                    pass
         else:
-            # Force CC port_type (Rp=source / Rd=sink) so DRP partners (phones,
-            # MacBooks) negotiate as sink reliably, plus live PR_Swap if attached.
+            # Force hardware CC port_type (Rp=source / Rd=sink). Do not write
+            # power_role afterwards — tcpm rejects PR_Swap when port_type != dual
+            # and handles the transition cleanly via PORT_RESET (~1-1.5 s).
             wr(TYPEC_PORT_TYPE, v)
-            wr(TYPEC_POWER_ROLE, v)
-        update_conf("usb_mode", v)
         set_toast(f"usb → {v}")
+        # Redraw after tcpm PORT_RESET completes (~1-2 s) so live role updates.
+        for delay in (0.8, 2.0):
+            threading.Timer(delay, redraw_event.set).start()
 
     draw_row(
-        1335, "usb type-c mode (saved)",
+        1335, f"usb type-c · live: {pr}",
         [("auto", "auto"), ("sink", "sink"), ("source", "source")],
         lambda v: (pt == "dual" if v == "auto" else pt == v),
         set_usb_mode,
