@@ -37,9 +37,9 @@ Mainline Linux `7.4.0-rc7-next-20261217-sm7125` (upgraded from `6.14.7`) bring-u
 Based on `sm7125-mainline/linux` (`sm7125-7.4.0-next-20261113`, commit
 `b609c8409`, `7.4.0-rc7-next-20261217-sm7125`). All active kernel patches
 (`0002`–`0005`, `0007`–`0019`) live under
-[`mainline/patches/`](mainline/patches/README.md) and are applied idempotently
-by [`mainline/build_boot.sh`](mainline/build_boot.sh). See
-[UPSTREAMING.md](UPSTREAMING.md) for the full patch-by-patch upstream readiness
+[`mainline/patches/`](../mainline/patches/README.md) and are applied idempotently
+by [`mainline/build_boot.sh`](../mainline/build_boot.sh). See
+[UPSTREAMING.md](../UPSTREAMING.md) for the full patch-by-patch upstream readiness
 matrix and DCO requirements.
 
 ## 3. `QHEE` (`0x42000c16`), `TZ` (`0xffcfffbb`) & `7.4` UBWC — Root Cause & Resolution
