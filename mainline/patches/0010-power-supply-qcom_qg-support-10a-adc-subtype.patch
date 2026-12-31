@@ -10,9 +10,11 @@ Rebased onto Linux 7.4 qcom_qg.c.
 
 Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
+diff --git a/drivers/power/supply/qcom_qg.c b/drivers/power/supply/qcom_qg.c
+index 071e29d..e3bc21c 100644
 --- a/drivers/power/supply/qcom_qg.c
 +++ b/drivers/power/supply/qcom_qg.c
-@@ -84,6 +84,7 @@
+@@ -84,6 +84,7 @@ struct qcom_qg {
  	struct device *dev;
  	struct regmap *regmap;
  	unsigned int base;
@@ -20,7 +22,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  
  	struct power_supply *psy;
  	struct power_supply_battery_info *batt_info;
-@@ -106,13 +107,18 @@
+@@ -106,13 +107,18 @@ static inline unsigned int qg_raw_to_uv(u16 raw)
  	return div_u64(194637ULL * raw, 1000);
  }
  
@@ -41,7 +43,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  }
  
  static int qg_read16(struct qcom_qg *qg, unsigned int reg, u16 *val)
-@@ -195,7 +201,7 @@
+@@ -195,7 +201,7 @@ static int qg_read_ibat(struct qcom_qg *qg, int *ibat_ua)
  	if (ret)
  		return ret;
  
@@ -50,7 +52,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  	return 0;
  }
  
-@@ -579,7 +585,7 @@
+@@ -579,7 +585,7 @@ static int qg_get_property(struct power_supply *psy,
  		ret = qg_read16(qg, QG_S2_NORMAL_AVG_I, &raw);
  		if (ret)
  			return ret;
@@ -59,7 +61,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  		return 0;
  	}
  
-@@ -673,6 +679,16 @@
+@@ -673,6 +679,16 @@ static int qcom_qg_probe(struct platform_device *pdev)
  				     "Unexpected peripheral type: 0x%02x",
  				     perph_type);
  

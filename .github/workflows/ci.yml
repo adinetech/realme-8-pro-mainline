@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   verify:
@@ -17,3 +21,40 @@ jobs:
 
       - name: Run repository checks
         run: ./tools/check-repo.sh
+
+      - name: Run unit tests
+        run: python3 -B -m unittest discover -s tests -v
+
+      - name: Verify kernel patch headers (diff --git, From, Signed-off-by)
+        run: |
+          python3 - << 'EOF'
+          import glob, re, sys
+          err = 0
+          for p in sorted(glob.glob("mainline/patches/*.patch")):
+              txt = open(p, encoding="utf-8").read()
+              missing = []
+              if not re.search(r"^From:", txt, re.M): missing.append("From:")
+              if not re.search(r"^Subject:", txt, re.M): missing.append("Subject:")
+              if not re.search(r"^Signed-off-by:", txt, re.M): missing.append("Signed-off-by:")
+              if not re.search(r"^diff --git ", txt, re.M): missing.append("diff --git")
+              if missing:
+                  print(f"FAIL: {p} missing {', '.join(missing)}")
+                  err = 1
+          sys.exit(err)
+          EOF
+
+      - name: Package patch series and userspace bundle artifact
+        run: |
+          mkdir -p dist
+          tar -czf dist/rmx3081-patches-and-tools.tar.gz \
+            mainline/patches mainline/dts mainline/configs \
+            systemd configs tools/install.sh tools/extract-firmware.sh \
+            tools/rmx3081-* LICENSE NOTICE.md SECURITY.md
+          (cd dist && sha256sum rmx3081-patches-and-tools.tar.gz > SHA256SUMS.txt)
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rmx3081-patches-and-tools
+          path: dist/
+          retention-days: 30

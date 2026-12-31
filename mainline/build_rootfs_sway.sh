@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Builds Alpine aarch64 rootfs (Sway + foot + wvkbd + Freedreno mesa) as ext4 image.
 # Run inside: docker run --rm --platform linux/arm64 -v <repo>:/work alpine:latest sh /work/mainline/build_rootfs_sway.sh
 set -e

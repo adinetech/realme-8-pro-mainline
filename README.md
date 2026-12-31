@@ -10,7 +10,7 @@ Snapdragon 720G / `SM7125`), running native **Ubuntu Server `24.04 LTS`**
 
 - **Kernel base:** `sm7125-mainline/linux` (`sm7125-7.4.0-next-20261113`, commit `b609c8409`, `7.4.0-rc7-next-20261217-sm7125`)
 - **Latest release:** [GitHub Releases](https://github.com/adinetech/realme-8-pro-mainline/releases) (`v0.3.0-linux-7.4`)
-- **Docs:** [Install Guide](INSTALL.md) · [Hardware & QHEE Notes](MAINLINE.md) · [Upstreaming Guide](UPSTREAMING.md) · [Contributing](CONTRIBUTING.md)
+- **Docs:** [Install Guide](INSTALL.md) · [Hardware Status](docs/status.md) · [Historical Log](docs/history.md) · [Provenance](docs/PROVENANCE.md) · [Upstreaming Guide](UPSTREAMING.md) · [Security](SECURITY.md) · [Notice](NOTICE.md) · [Contributing](CONTRIBUTING.md)
 
 ---
 
@@ -37,8 +37,10 @@ Snapdragon 720G / `SM7125`), running native **Ubuntu Server `24.04 LTS`**
 | Cellular / Modem / GPS | Partial | `remoteproc0` + `rmtfs` + `qrtr` live; QMI `online` RF & multi-RAT **LTE + GSM** tower/network scan verified (no SIM); `rmnet_ipa0` data / `ModemManager` pending |
 | Other cameras / IIO sensors | Not started | Main/macro/depth/front cameras and accel/gyro/prox/ALS not yet wired |
 
-See **[MAINLINE.md](MAINLINE.md)** for register-level checkpoints, SHA-256
-rollback baselines, camera pipeline details, and debug notes.
+See **[docs/status.md](docs/status.md)** for full subsystem status and known
+limitations, **[docs/history.md](docs/history.md)** for register-level
+checkpoints and SHA-256 rollback baselines, and
+**[docs/PROVENANCE.md](docs/PROVENANCE.md)** for build reproducibility.
 
 ---
 
@@ -124,7 +126,7 @@ docker run --rm --privileged --platform linux/arm64 \
 | Path | Purpose |
 | :--- | :--- |
 | `mainline/dts/` | Canonical board DTS (`sm7125-realme-rmx3081.dts`) and ABL stubs |
-| `mainline/patches/` | Unified `7.4` kernel patch series (`0002`–`0005`, `0007`–`0018`) — see [`mainline/patches/README.md`](mainline/patches/README.md) |
+| `mainline/patches/` | Unified `7.4` kernel patch series (`0002`–`0005`, `0007`–`0019`) — see [`mainline/patches/README.md`](mainline/patches/README.md) |
 | `mainline/configs/` | Canonical Layer 14j kernel config fragment (`rmx3081.fragment`) |
 | `mainline/build_*.sh` | Reproducible one-command `boot.img` (`build_boot.sh`) and Ubuntu `24.04` rootfs (`build_rootfs_ubuntu.sh`) builders |
 | `mainline/modules/` | Legacy Layer 13c out-of-tree battery/charger shims (superseded by `0010`–`0014`) |

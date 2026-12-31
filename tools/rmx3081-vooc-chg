@@ -593,6 +593,42 @@ class UeventWaiter:
                     return True
 
 
+def compute_vooc_thermal_tier_level(thermal_tier, tbat_c, tdie_c, cfg):
+    """Return (new_thermal_tier, vooc_level) with rising/cooling hysteresis."""
+    if tbat_c >= cfg["tbat_step3_c"] or tdie_c >= cfg["tdie_hot_c"]:
+        thermal_tier = max(thermal_tier, 3)
+    elif tbat_c >= cfg["tbat_step2_c"] or tdie_c >= cfg["tdie_warn_c"]:
+        thermal_tier = max(thermal_tier, 2)
+    elif tbat_c >= cfg["tbat_step1_c"]:
+        thermal_tier = max(thermal_tier, 1)
+
+    if thermal_tier == 3 and tbat_c <= cfg["tbat_step3_resume_c"] and tdie_c <= cfg["tdie_hot_c"] - 4.0:
+        thermal_tier = 2
+    if thermal_tier == 2 and tbat_c <= cfg["tbat_step2_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 4.0:
+        thermal_tier = 1
+    if thermal_tier == 1 and tbat_c <= cfg["tbat_step1_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 6.0:
+        thermal_tier = 0
+
+    tier_lvl = [int(cfg["max_level"]), 7, 5, 3][thermal_tier]
+    return thermal_tier, max(1, min(int(cfg["max_level"]), tier_lvl))
+
+
+def soc_temp_reply_byte(soc, tbat_c):
+    """Encode RT5125 SOC/temperature band byte for SuperVOOC reply frames."""
+    sr = 0 if soc <= 50 else (1 if soc <= 75 else (2 if soc <= 85 else 3))
+    if tbat_c < 5.0:
+        tr = 0
+    elif tbat_c < 12.0:
+        tr = 1
+    elif tbat_c < 16.0:
+        tr = 2
+    elif tbat_c < 25.0:
+        tr = 3
+    else:
+        tr = 4
+    return (sr << 4) | tr
+
+
 def main():
     running = True
     uevent = UeventWaiter()
@@ -643,36 +679,8 @@ def main():
 
     def compute_level(tbat_c, tdie_c):
         nonlocal thermal_tier
-        if tbat_c >= cfg["tbat_step3_c"] or tdie_c >= cfg["tdie_hot_c"]:
-            thermal_tier = max(thermal_tier, 3)
-        elif tbat_c >= cfg["tbat_step2_c"] or tdie_c >= cfg["tdie_warn_c"]:
-            thermal_tier = max(thermal_tier, 2)
-        elif tbat_c >= cfg["tbat_step1_c"]:
-            thermal_tier = max(thermal_tier, 1)
-
-        if thermal_tier == 3 and tbat_c <= cfg["tbat_step3_resume_c"] and tdie_c <= cfg["tdie_hot_c"] - 4.0:
-            thermal_tier = 2
-        if thermal_tier == 2 and tbat_c <= cfg["tbat_step2_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 4.0:
-            thermal_tier = 1
-        if thermal_tier == 1 and tbat_c <= cfg["tbat_step1_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 6.0:
-            thermal_tier = 0
-
-        tier_lvl = [int(cfg["max_level"]), 7, 5, 3][thermal_tier]
-        return max(1, min(int(cfg["max_level"]), tier_lvl))
-
-    def soc_temp_reply_byte(soc, tbat_c):
-        sr = 0 if soc <= 50 else (1 if soc <= 75 else (2 if soc <= 85 else 3))
-        if tbat_c < 5.0:
-            tr = 0
-        elif tbat_c < 12.0:
-            tr = 1
-        elif tbat_c < 16.0:
-            tr = 2
-        elif tbat_c < 25.0:
-            tr = 3
-        else:
-            tr = 4
-        return (sr << 4) | tr
+        thermal_tier, level = compute_vooc_thermal_tier_level(thermal_tier, tbat_c, tdie_c, cfg)
+        return level
 
     log_msg("rmx3081-vooc-chg started")
     try:
