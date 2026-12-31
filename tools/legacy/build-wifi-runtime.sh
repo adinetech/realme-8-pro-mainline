@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Run in rmx3081-mainline-builder (AArch64 Ubuntu) with the repo at /work.
 # Produces a portable rootfs overlay; credentials are deliberately excluded.
 set -euo pipefail

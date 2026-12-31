@@ -370,6 +370,26 @@ class UeventWaiter:
                     return True
 
 
+def compute_pps_thermal_tier_ma(thermal_tier, tbat_c, tdie_c, cfg):
+    """Return (new_thermal_tier, target_pps_ma) with rising/cooling hysteresis."""
+    if tbat_c >= cfg["tbat_step3_c"] or tdie_c >= cfg["tdie_hot_c"]:
+        thermal_tier = max(thermal_tier, 3)
+    elif tbat_c >= cfg["tbat_step2_c"] or tdie_c >= cfg["tdie_warn_c"]:
+        thermal_tier = max(thermal_tier, 2)
+    elif tbat_c >= cfg["tbat_step1_c"]:
+        thermal_tier = max(thermal_tier, 1)
+
+    if thermal_tier == 3 and tbat_c <= cfg["tbat_step3_resume_c"] and tdie_c <= cfg["tdie_hot_c"] - 4.0:
+        thermal_tier = 2
+    if thermal_tier == 2 and tbat_c <= cfg["tbat_step2_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 4.0:
+        thermal_tier = 1
+    if thermal_tier == 1 and tbat_c <= cfg["tbat_step1_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 6.0:
+        thermal_tier = 0
+
+    tier_ma = [5000, 4000, 3000, 2000][thermal_tier]
+    return thermal_tier, max(int(cfg["min_pps_ma"]), min(int(cfg["max_pps_ma"]), tier_ma))
+
+
 def main():
     running = True
     uevent = UeventWaiter()
@@ -429,24 +449,8 @@ def main():
 
     def compute_thermal_ma(tbat_c, tdie_c):
         nonlocal thermal_tier
-        # Step up tier (throttle down current) on rising temp
-        if tbat_c >= cfg["tbat_step3_c"] or tdie_c >= cfg["tdie_hot_c"]:
-            thermal_tier = max(thermal_tier, 3)
-        elif tbat_c >= cfg["tbat_step2_c"] or tdie_c >= cfg["tdie_warn_c"]:
-            thermal_tier = max(thermal_tier, 2)
-        elif tbat_c >= cfg["tbat_step1_c"]:
-            thermal_tier = max(thermal_tier, 1)
-
-        # Step down tier (recover current) with hysteresis on cooling
-        if thermal_tier == 3 and tbat_c <= cfg["tbat_step3_resume_c"] and tdie_c <= cfg["tdie_hot_c"] - 4.0:
-            thermal_tier = 2
-        if thermal_tier == 2 and tbat_c <= cfg["tbat_step2_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 4.0:
-            thermal_tier = 1
-        if thermal_tier == 1 and tbat_c <= cfg["tbat_step1_resume_c"] and tdie_c <= cfg["tdie_warn_c"] - 6.0:
-            thermal_tier = 0
-
-        tier_ma = [5000, 4000, 3000, 2000][thermal_tier]
-        return max(int(cfg["min_pps_ma"]), min(int(cfg["max_pps_ma"]), tier_ma))
+        thermal_tier, target_ma = compute_pps_thermal_tier_ma(thermal_tier, tbat_c, tdie_c, cfg)
+        return target_ma
 
     log_msg("rmx3081-pps-chg started")
     try:

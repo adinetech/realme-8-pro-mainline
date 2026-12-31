@@ -7,14 +7,14 @@ uses frame_len 2526 and the full sensor crop.
 
 Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
+diff --git a/drivers/media/i2c/hi846.c b/drivers/media/i2c/hi846.c
+index 8a17ca9..3ca7a31 100644
 --- a/drivers/media/i2c/hi846.c
 +++ b/drivers/media/i2c/hi846.c
-@@ -1025,8 +1025,58 @@
- 	{HI846_REG_UNKNOWN_095A,		0x9240},
- 	{HI846_REG_PLL_CFG_MIPI2_H,		0x4924},
+@@ -1027,6 +1027,56 @@ static const struct hi846_reg mode_1632x1224_mipi_4lane[] = {
  	{HI846_REG_TG_ENABLE,			0x0100},
-+};
-+
+ };
+ 
 +static const struct hi846_reg mode_3264x2448_config[] = {
 +	{HI846_REG_MODE_SELECT,		0x0000},
 +	{HI846_REG_Y_ODD_INC_FOBP,	0x1111},
@@ -44,8 +44,8 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +	{HI846_REG_UNKNOWN_0B14,		0x0001},
 +	{HI846_REG_UNKNOWN_2008,		0x38fd},
 +	{HI846_REG_UNKNOWN_326E,		0x0000},
- };
-
++};
++
 +static const struct hi846_reg mode_3264x2448_mipi_4lane[] = {
 +	{HI846_REG_UNKNOWN_0900,		0x0300},
 +	{HI846_REG_MIPI_TX_OP_MODE,		0xc319},
@@ -68,8 +68,8 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  static const char * const hi846_test_pattern_menu[] = {
  	"Disabled",
  	"Solid Colour",
-@@ -1042,9 +1092,11 @@
-
+@@ -1042,9 +1092,11 @@ static const char * const hi846_test_pattern_menu[] = {
+ 
  #define FREQ_INDEX_640	0
  #define FREQ_INDEX_1280	1
 +#define FREQ_INDEX_3264	2
@@ -78,13 +78,12 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
  	[FREQ_INDEX_1280] = 200000000,
 +	[FREQ_INDEX_3264] = 288000000,
  };
-
+ 
  static const struct hi846_reg_list hi846_init_regs_list_2lane = {
-@@ -1133,6 +1185,31 @@
- 			.top = 0x0,
+@@ -1134,6 +1186,31 @@ static const struct hi846_mode supported_modes[] = {
  			.width = 1632 * 2,
  			.height = 1224 * 2,
-+		},
+ 		},
 +	},
 +	{
 +		.width = 3264,
@@ -109,6 +108,7 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +			.top = 0x40,
 +			.width = 3264,
 +			.height = 2448,
- 		},
++		},
  	}
  };
+ 

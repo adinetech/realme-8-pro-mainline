@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # One-command reproducible builder for Realme 8 Pro (RMX3081 / SM7125):
 #   1. Clones sm7125-mainline/linux (pinned sm7125-7.4.0-next-20261113 @ b609c8409) if missing
-#   2. Installs board DTS + ABL stubs and applies mainline/patches/0002..0018
+#   2. Installs board DTS + ABL stubs and applies mainline/patches/0002..0019
 #   3. Builds arm64 Image.gz, 15-slot DTB, and loadable kernel modules tarball
 #   4. Builds the Layer 14 Ubuntu switch_root initramfs (partlabel-safe mounts)
 #   5. Packs Android Boot Image v2 (build/mkbootimg.py) and AVB-signs it

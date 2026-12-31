@@ -6,17 +6,9 @@ Southchip SC8541 I2C switched-capacitor 2:1 / 1:1 charge pump charger IC.
 
 Signed-off-by: Adine Vikash <hello@adinetech.com>
 ---
---- a/Documentation/devicetree/bindings/vendor-prefixes.yaml
-+++ b/Documentation/devicetree/bindings/vendor-prefixes.yaml
-@@ -1645,6 +1645,8 @@
-     description: Sophos Ltd.
-   "^sourceparts,.*":
-     description: Source Parts Inc.
-+  "^southchip,.*":
-+    description: Southchip Semiconductor Technology (Shanghai) Co., Ltd.
-   "^spacemit,.*":
-     description: SpacemiT (Hangzhou) Technology Co. Ltd
-   "^spansion,.*":
+diff --git a/Documentation/devicetree/bindings/power/supply/southchip,sc8541.yaml b/Documentation/devicetree/bindings/power/supply/southchip,sc8541.yaml
+new file mode 100644
+index 0000000..cfca11f
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/power/supply/southchip,sc8541.yaml
 @@ -0,0 +1,56 @@
@@ -76,3 +68,16 @@ Signed-off-by: Adine Vikash <hello@adinetech.com>
 +            reg = <0x65>;
 +        };
 +    };
+diff --git a/Documentation/devicetree/bindings/vendor-prefixes.yaml b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+index 3dbc42c..8f21608 100644
+--- a/Documentation/devicetree/bindings/vendor-prefixes.yaml
++++ b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+@@ -1645,6 +1645,8 @@ patternProperties:
+     description: Sophos Ltd.
+   "^sourceparts,.*":
+     description: Source Parts Inc.
++  "^southchip,.*":
++    description: Southchip Semiconductor Technology (Shanghai) Co., Ltd.
+   "^spacemit,.*":
+     description: SpacemiT (Hangzhou) Technology Co. Ltd
+   "^spansion,.*":

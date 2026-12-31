@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
 # Install the tested Layer 9 overlay on a mounted RMX3081 persistent rootfs.
 # Usage: install-wifi-rootfs.sh <runtime.tar.gz> <mounted-rootfs>
 set -eu

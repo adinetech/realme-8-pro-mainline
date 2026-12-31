@@ -12,17 +12,21 @@ This repository is a **porting and build workspace**, not a fork of `torvalds/li
 
 ## Before Opening a PR
 
-Run the repository verification suite:
+Run the repository verification suite and unit tests:
 
 ```sh
 ./tools/check-repo.sh
+python3 -B -m unittest discover -s tests -v
 ```
 
 This checks:
 1. Shell script syntax (`bash -n`) and static analysis (`shellcheck -S warning`).
-2. Python syntax (`py_compile`), including extensionless Python helpers.
-3. Patch directory visibility and basic header checks.
-4. Basic hygiene scan for accidentally committed credentials or local paths.
+2. Python syntax (`py_compile`), including extensionless Python helpers and `tests/`.
+3. JSON configs, systemd units, relative Markdown links, line endings, and trailing newlines.
+4. Patch headers (`From:`, `Subject:`, `Signed-off-by:`, and `diff --git`).
+5. Basic hygiene scan for accidentally committed credentials or private keys.
+
+See also [SECURITY.md](SECURITY.md) for the trust model and [NOTICE.md](NOTICE.md) for attribution and licensing rules.
 
 ## Coding Style
 

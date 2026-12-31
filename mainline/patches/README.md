@@ -8,7 +8,7 @@ For upstreaming status, DCO sign-off requirements, and mailing-list steps, see
 
 | File | Summary | Upstream Status |
 | :--- | :--- | :--- |
-| `0002-mfd-qcom-pm8008-allow-regulator-only-without-irq.patch` | Allows `qcom-pm8008` regulator-only probe without IRQ | Covered upstream (`v9 7/7` reviewed on Lore) |
+| `0002-mfd-qcom-pm8008-allow-regulator-only-without-irq.patch` | Allows `qcom-pm8008` regulator-only probe without IRQ | Covered upstream (`v11 7/8` carries `Reviewed-by:`) |
 | `0003-media-i2c-hi846-check-selected-mode-lane-table.patch` | Validates newly selected mode's lane table in `hi846` | Submitted (`linux-media` `[PATCH 2/2]`) |
 | `0004-media-i2c-hi846-clear-positive-pm-success.patch` | Clears positive `pm_runtime_get_if_in_use()` return | Submitted (`linux-media` `[PATCH 1/2]`) |
 | `0005-media-i2c-hi846-add-3264x2448-8mp-mode.patch` | Adds 4-lane `3264x2448` 8MP mode to `hi846` | Upstreamable |

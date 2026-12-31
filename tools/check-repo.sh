@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -46,6 +47,7 @@ echo "==> Checking Python syntax"
 PY_FILES=(
   build/avbtool.py
   build/mkbootimg.py
+  tests/*.py
   tools/hi846_raw2png.py
   tools/rmx3081-ntp-sync
   tools/rmx3081-oled-dash
@@ -144,14 +146,16 @@ then
   fail=1
 fi
 
-echo "==> Auditing patch headers (informational)"
+echo "==> Auditing patch headers (From, Subject, Signed-off-by, diff --git)"
 for p in mainline/patches/*.patch; do
   [ -f "$p" ] || continue
   has_from=$(grep -c '^From:' "$p" || true)
   has_subj=$(grep -c '^Subject:' "$p" || true)
   has_sob=$(grep -c '^Signed-off-by:' "$p" || true)
-  if [ "$has_from" -eq 0 ] || [ "$has_subj" -eq 0 ] || [ "$has_sob" -eq 0 ]; then
-    echo "NOTE: $p missing From/Subject/Signed-off-by (From=$has_from Subject=$has_subj SoB=$has_sob)"
+  has_gitdiff=$(grep -c '^diff --git ' "$p" || true)
+  if [ "$has_from" -eq 0 ] || [ "$has_subj" -eq 0 ] || [ "$has_sob" -eq 0 ] || [ "$has_gitdiff" -eq 0 ]; then
+    echo "FAIL: $p missing header field (From=$has_from Subject=$has_subj SoB=$has_sob diff_git=$has_gitdiff)"
+    fail=1
   fi
 done
 
